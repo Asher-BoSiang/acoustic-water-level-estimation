@@ -1,0 +1,228 @@
+"""Check physical behavior and prefix causality, without the user's recording."""
+
+import csv
+from pathlib import Path
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from water_level import Config, OnlineWaterLevelEstimator
+
+
+SAMPLE_RATE = 16000
+
+
+def synthetic_pour(duration=6.0, onset=0.5, rate=0.1, harmonic=False):
+    """Generate an ideal empty-start resonance with a known linear fill rate."""
+    times = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
+    elapsed = np.maximum(times - onset, 0)
+    frequency = 700 / (1 - rate * elapsed)
+    phase = 2 * np.pi * np.cumsum(frequency) / SAMPLE_RATE
+    signal = 0.12 * np.sin(phase)
+    if harmonic:
+        signal += 0.25 * np.sin(3 * phase)
+    return np.where(times >= onset, signal, 0)
+
+
+def process_blocks(samples, sizes=(512,)):
+    estimator = OnlineWaterLevelEstimator(SAMPLE_RATE)
+    rows = []
+    offset = 0
+    block = 0
+    while offset < len(samples):
+        size = sizes[block % len(sizes)]
+        rows.extend(estimator.process(samples[offset:offset + size]))
+        offset += size
+        block += 1
+    return estimator, rows
+
+
+@pytest.mark.parametrize("harmonic", [False, True])
+def test_known_initial_rate_and_fill(harmonic):
+    estimator, rows = process_blocks(synthetic_pour(harmonic=harmonic))
+    valid = [row for row in rows if row.status == "Tracking"]
+    assert valid
+    assert estimator.calibration_time < 2.5
+    assert valid[0].rate_percent_per_s == pytest.approx(10, abs=0.6)
+    for row in valid:
+        expected = 10 * (row.time_s - 0.5)
+        assert row.estimated_percent == pytest.approx(expected, abs=2)
+    assert len({row.rate_percent_per_s for row in valid}) == 1
+
+
+def test_no_backfill_before_calibration():
+    estimator, rows = process_blocks(synthetic_pour())
+    earlier = [row for row in rows if row.time_s < estimator.calibration_time]
+    assert earlier
+    assert all(row.estimated_percent is None for row in earlier)
+    assert all(row.calibration_time_s is None for row in earlier)
+
+
+@pytest.mark.parametrize("cut_s", [3.0, 3.237])
+def test_prefix_is_identical_with_different_futures(cut_s):
+    samples = synthetic_pour()
+    cut = int(cut_s * SAMPLE_RATE)
+    prefix = samples[:cut]
+    _, prefix_rows = process_blocks(prefix)
+    _, original_rows = process_blocks(samples)
+    replacement = np.random.default_rng(19).normal(0, 0.2, len(samples) - cut)
+    _, replaced_rows = process_blocks(np.concatenate((prefix, replacement)))
+    assert prefix_rows == original_rows[:len(prefix_rows)]
+    assert prefix_rows == replaced_rows[:len(prefix_rows)]
+    assert prefix_rows[-1].time_s <= cut / SAMPLE_RATE
+    assert any(row.estimated_percent is not None for row in prefix_rows)
+
+
+def test_chunk_boundaries_do_not_change_results():
+    samples = synthetic_pour(duration=4)
+    _, expected = process_blocks(samples)
+    _, irregular = process_blocks(samples, sizes=(1, 997, 73, 2048, 333))
+    _, one_block = process_blocks(samples, sizes=(len(samples),))
+    assert irregular == expected == one_block
+
+
+@pytest.mark.parametrize("mode", ["silence", "constant", "falling", "noise"])
+def test_non_pouring_signals_do_not_produce_fill(mode):
+    times = np.arange(4 * SAMPLE_RATE) / SAMPLE_RATE
+    if mode == "silence":
+        samples = np.zeros_like(times)
+    elif mode == "noise":
+        samples = np.random.default_rng(42).normal(0, 0.1, len(times))
+    else:
+        frequency = np.full_like(times, 700) if mode == "constant" else 1000 - 70 * times
+        samples = 0.12 * np.sin(2 * np.pi * np.cumsum(frequency) / SAMPLE_RATE)
+    estimator, rows = process_blocks(samples)
+    assert estimator.model is None
+    assert all(row.estimated_percent is None for row in rows)
+
+
+def test_silence_after_calibration_withholds_prediction():
+    samples = synthetic_pour()
+    samples[4 * SAMPLE_RATE:] = 0
+    _, rows = process_blocks(samples)
+    assert any(row.status == "Tracking" for row in rows)
+    later = [row for row in rows if row.time_s > 4.3]
+    assert later
+    assert all(row.status == "Uncertain" and row.estimated_percent is None for row in later)
+
+
+def test_abrupt_pitch_change_is_not_silently_extrapolated():
+    samples = synthetic_pour()
+    tail_time = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
+    samples[4 * SAMPLE_RATE:] = 0.12 * np.sin(2 * np.pi * 3000 * tail_time)
+    _, rows = process_blocks(samples)
+    assert any(row.status == "Tracking" for row in rows)
+    assert all(row.status == "Uncertain" for row in rows if row.time_s > 4.3)
+
+
+def test_incomplete_frame_is_not_zero_padded():
+    estimator = OnlineWaterLevelEstimator(SAMPLE_RATE)
+    assert estimator.process(np.zeros(2047)) == []
+    rows = estimator.process(np.zeros(1))
+    assert len(rows) == 1
+    assert rows[0].time_s == 2048 / SAMPLE_RATE
+
+
+def test_lower_tracking_gate_accepts_quiet_pour_without_changing_initial_model():
+    samples = synthetic_pour()
+    samples[3 * SAMPLE_RATE:] *= 0.025
+    strict = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-45))
+    quiet = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-60))
+    strict_rows = strict.process(samples)
+    quiet_rows = quiet.process(samples)
+    assert strict.model == quiet.model
+    assert strict.onset == quiet.onset
+    assert strict.calibration_time == quiet.calibration_time
+    assert [r for r in strict_rows if r.time_s <= 3] == [r for r in quiet_rows if r.time_s <= 3]
+    assert all(r.status == "Uncertain" for r in strict_rows if r.time_s > 3.5)
+    later = [r for r in quiet_rows if r.time_s > 3.5]
+    assert later and all(r.status == "Tracking" for r in later)
+    for row in later:
+        assert row.estimated_percent == pytest.approx(10 * (row.time_s - 0.5), abs=2)
+
+
+def test_quiet_background_does_not_trigger_early_calibration():
+    samples = synthetic_pour(onset=1.0)
+    times = np.arange(SAMPLE_RATE) / SAMPLE_RATE
+    samples[:SAMPLE_RATE] = 0.002 * np.sin(2 * np.pi * 700 * times)
+    estimator, rows = process_blocks(samples)
+    assert all(row.status == "Waiting" for row in rows if row.time_s <= 1.0)
+    assert estimator.onset >= 0.8
+    assert any(row.status == "Tracking" for row in rows)
+
+
+@pytest.mark.parametrize("samples", [np.array([np.nan]), np.array([np.inf]), np.zeros((8, 2))])
+def test_invalid_pcm_is_rejected(samples):
+    with pytest.raises(ValueError, match="finite, one-dimensional"):
+        OnlineWaterLevelEstimator(SAMPLE_RATE).process(samples)
+
+
+def test_cli_streams_stereo_and_writes_timeline(tmp_path):
+    samples = synthetic_pour(duration=4)
+    audio_path = tmp_path / "pour.wav"
+    csv_path = tmp_path / "results.csv"
+    text_path = tmp_path / "results.txt"
+    sf.write(audio_path, np.column_stack((samples, samples)), SAMPLE_RATE, subtype="FLOAT")
+    script = Path(__file__).resolve().parents[1] / "src" / "water_level.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(audio_path), "--csv", str(csv_path), "--text", str(text_path)],
+        check=True, capture_output=True, text=True,
+    )
+    assert "Calibration available" in result.stdout
+    assert "Tracking" in result.stdout
+    assert text_path.read_text() == result.stdout
+    with csv_path.open() as file:
+        rows = list(csv.DictReader(file))
+    assert any(row["estimated_percent"] for row in rows)
+    assert float(rows[-1]["time_s"]) <= len(samples) / SAMPLE_RATE
+
+
+def test_cli_refuses_to_overwrite_input(tmp_path):
+    audio_path = tmp_path / "pour.wav"
+    sf.write(audio_path, synthetic_pour(duration=2), SAMPLE_RATE)
+    original = audio_path.read_bytes()
+    script = Path(__file__).resolve().parents[1] / "src" / "water_level.py"
+    result = subprocess.run(
+        [sys.executable, str(script), str(audio_path), "--csv", str(audio_path)],
+        capture_output=True, text=True,
+    )
+    assert result.returncode != 0
+    assert audio_path.read_bytes() == original
+
+
+def test_vscode_runner_switches_files_and_preserves_prefix(tmp_path, monkeypatch, capsys):
+    import run_prototype
+    import water_level
+
+    audio_directory = tmp_path / "audio"
+    audio_directory.mkdir()
+    output_directory = tmp_path / "results"
+    samples = synthetic_pour(duration=4)
+    sf.write(audio_directory / "first.wav", samples, SAMPLE_RATE, subtype="FLOAT")
+    changed = samples.copy()
+    changed[3 * SAMPLE_RATE:] = np.random.default_rng(7).normal(0, 0.1, SAMPLE_RATE)
+    sf.write(audio_directory / "second.wav", changed, SAMPLE_RATE, subtype="FLOAT")
+    sf.write(audio_directory / "prefix.wav", samples[:3 * SAMPLE_RATE], SAMPLE_RATE, subtype="FLOAT")
+    monkeypatch.setattr(run_prototype, "AUDIO_DIRECTORY", audio_directory)
+    monkeypatch.setattr(run_prototype, "OUTPUT_DIRECTORY", output_directory)
+    monkeypatch.setattr(run_prototype, "REALTIME", True)
+    monkeypatch.chdir(tmp_path)
+    # Exercise the paced path without waiting for three audio replays.
+    sleeps = []
+    monkeypatch.setattr(water_level.time, "sleep", sleeps.append)
+    prefixes = []
+    for name in ("first.wav", "second.wav", "prefix.wav"):
+        monkeypatch.setattr(run_prototype, "AUDIO_FILENAME", name)
+        run_prototype.run()
+        with (output_directory / f"{Path(name).stem}_frames.csv").open() as file:
+            rows = list(csv.DictReader(file))
+        prefixes.append([row for row in rows if float(row["time_s"]) <= 3.0])
+        timeline = (output_directory / f"{Path(name).stem}_timeline.txt").read_text()
+        assert timeline == capsys.readouterr().out
+        assert "Tracking" in timeline
+    assert prefixes[0] == prefixes[1] == prefixes[2]
+    assert any(row["estimated_percent"] for row in prefixes[0])
+    assert sleeps and all(delay >= 0 for delay in sleeps)

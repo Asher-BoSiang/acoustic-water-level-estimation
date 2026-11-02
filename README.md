@@ -1,0 +1,201 @@
+# Acoustic Water Level Estimation
+
+A Python prototype that estimates approximate water fill from the sound of an
+initially empty cylindrical cup being filled at a constant flow rate. WAV input
+simulates a live stream: each estimate uses only audio received by that timestamp.
+Android development is a later stage.
+
+## Setup
+
+Install Python 3.12, then run from the repository root:
+
+```sh
+python3.12 -m venv prototype/.venv
+source prototype/.venv/bin/activate
+python -m pip install -r prototype/requirements.txt
+```
+
+Dependencies: NumPy, SciPy, Matplotlib, SoundFile, and pytest. SoundFile handles
+audio files; this prototype does not yet connect to a microphone.
+
+## Run
+
+For VS Code, open `prototype/src/run_prototype.py` and edit these settings at the
+top of the file:
+
+```python
+AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
+AUDIO_FILENAME = "watersound2.wav"
+```
+
+Put test WAV files in `prototype/audio/` and change only `AUDIO_FILENAME` to test
+them. Recordings are local files excluded from Git; supply your own after cloning
+the repository. Select `prototype/.venv/bin/python` as the
+Python interpreter, then use **Run Python File in Terminal**. No command-line
+arguments are needed. Paths are independent of the terminal's working directory.
+
+The runner defaults to `REALTIME = True`: it processes blocks at audio speed and
+prints every 0.5 seconds. It does not play audio or synchronize with a video
+player. `REALTIME = False` speeds up replay without allowing future samples into
+an earlier estimate. Results are saved under `prototype/output/` as
+`<audio-name>_timeline.txt` and `<audio-name>_frames.csv`; rerunning the same input
+overwrites those two result files.
+
+`TRACKING_THRESHOLD_DBFS = -60.0` accepts quieter audio after calibration.
+More negative values (for example, -65) admit softer sounds; -45 reproduces the
+original gate. Onset detection and initial calibration still use -45 dBFS to
+avoid treating quiet leading background audio as the start of pouring. The
+command-line equivalent is `--tracking-dbfs -60`. The active thresholds are
+printed at startup. This quiet-recording setting is experimental: more accepted
+frames do not establish better water-level accuracy.
+
+The original command-line entry point is also available:
+
+```sh
+python prototype/src/water_level.py "prototype/audio/pouring.wav" \
+  --text prototype/output/timeline.txt \
+  --csv prototype/output/frames.csv
+```
+
+Terminal and text output show a row every 0.5 seconds, plus the first calibrated
+estimate. CSV records every analysis frame, using empty fields for unavailable
+estimates. Use `--interval 0.25` for more frequent text output, or `--realtime` to
+pace reading at audio speed. The default runs faster with identical causal
+processing. No recording duration or final pitch is supplied to the estimator.
+
+For a recording named `Water Sound Effect.wav` in the local audio folder:
+
+```sh
+python prototype/src/water_level.py "prototype/audio/Water Sound Effect.wav" \
+  --text prototype/output/water_sound_effect.txt \
+  --csv prototype/output/water_sound_effect.csv
+```
+
+Local recordings and generated outputs are ignored by Git. The module also exposes
+`OnlineWaterLevelEstimator(sample_rate).process(mono_samples)` for future capture
+integration. Keep the same instance across blocks; create a new one for a new pour.
+
+On the original supplied 48 kHz recording (`Water Sound Effect.wav`), the
+original -45 dBFS tracking setting infers onset at 2.955 s and
+finishes calibration at 4.459 s, using only audio received by then. The initial rate
+is approximately 13.83 percentage points/s (fit R-squared 0.943). Example emitted
+estimates are 28.3% at 5.003 s and 56.1% at 7.008 s. The last accepted estimate is
+65.1% at 7.659 s; later rows withhold the percentage. The end of the file is never
+treated as 100%. No independent measured water levels are available for this clip.
+
+## Model and meaning of the percentage
+
+For cup height H, water height h, radius R, sound speed c, and open-end correction
+coefficient beta, the approximate axial resonance is:
+
+```text
+f(t) = c / [4 * (H - h(t) + beta * R)]
+y(t) = 1 / f(t) = a + b * (t - t0)       under constant flow
+a = 4 * (H + beta * R) / c
+b = -4 * (dh/dt) / c
+```
+
+The initial slope determines absolute height rise rate if the fundamental and
+sound speed are known. Conversion to percent of capacity additionally needs H
+or an equivalent calibration. This prototype neglects the end correction:
+
+```text
+k = -b / a                               fraction per second
+estimated_percent(t) = 100 * k * (t - t0)  initial-rate prediction
+acoustic_percent(t) = 100 * [1 - (1/f(t)) / a]
+```
+
+For a cylinder, volume fraction equals height fraction. However, the actual
+fraction r and the acoustic approximation q satisfy:
+
+```text
+r = q * (1 + beta * R / H)
+```
+
+Even a perfect pitch track generally underestimates true fill when the end
+correction is ignored. Empty start and constant flow alone do not identify true
+percentage without additional geometry or calibration. A fixed harmonic multiple
+gives the same normalized k; switching harmonics does not. Reported pitch is a
+tracked resonance, not a verified fundamental. See the physics and online
+time-to-fill discussion in
+[The Sound of Water, Section 3](https://arxiv.org/html/2411.11222v2#S3).
+
+## Causal processing
+
+1. Read 512 samples at a time, average stereo to mono, and preserve sample rate.
+2. Analyze trailing 2048-sample frames with mean removal, a Hann window, and FFT.
+   At 48 kHz this means a 42.7 ms frame and a 10.7 ms hop. Output timestamps mark
+   frame availability; internal pitch observations use frame center times.
+3. Require RMS activity above -45 dBFS for 0.15 s. The first qualifying frame's
+   start estimates t0, with roughly frame-scale timing uncertainty.
+4. Smooth spectral magnitudes using past frames and retain up to eight prominent
+   peaks. After at least 1.5 s, search past candidates for a decreasing line in
+   inverse frequency. Reject low coverage, small changes, large residuals, or
+   poor fits. Retry with a bounded 2.5 s history if necessary.
+5. Freeze a and b when a valid fit becomes available. Earlier rows remain
+   unavailable; calibration never backfills them. The rate stays fixed.
+6. After calibration, lower the RMS activity gate to -60 dBFS (configurable).
+   Match current peaks to the initial trajectory within 6%. Emit its prediction
+   only when current evidence supports it. CSV additionally records the acoustic
+   estimate using a trailing five-value median of inverse pitch. Silence, missing
+   peaks, model disagreement, or out-of-range predictions withhold the percentage.
+
+| Status | Meaning |
+| --- | --- |
+| Waiting | No sustained audio onset detected yet. |
+| Calibrating | Collecting a stable rising resonance; percentage unavailable. |
+| Tracking | Current audio supports the initial model; approximate percentage emitted. |
+| Uncertain | Current evidence is missing or inconsistent; percentage withheld. |
+
+CSV also includes rate in percentage points per second, inferred onset,
+calibration availability time, initial fit R-squared, and a reason. R-squared
+measures an initial line fit, not probability of a correct water level. The final
+incomplete frame is not padded or reported.
+
+Times are relative to the start of the audio file, including leading silence,
+not the start of pouring or video playback. An estimate stamped 3.000 s or earlier
+uses only samples from the first 3.000 s. Frame boundaries may instead produce a
+row such as 3.008 s; that row is labeled 3.008 s and may use audio through that
+time. If calibration is not ready, no percentage is emitted or later backfilled.
+The displayed percentage uses the frozen initial rate multiplied by elapsed
+pouring time; current pitch validates that prediction. An incorrect initial rate
+or onset therefore affects subsequent percentages. A steady audio/video offset
+can affect a visual comparison, but it does not correct those model errors.
+
+The onset detector is an activity heuristic, not a trained pouring classifier.
+Smoothing introduces lag, and the peak search can follow the wrong resonance.
+Music, speech, changed flow, pauses, and narrow-neck vessels can invalidate this
+model. This version does not adapt the rate or automatically restart; recording
+gain can also require a different activity threshold. Settings are in `Config`.
+No measured capacity accuracy or reliable 90% warning is claimed.
+
+## Verification
+
+```sh
+python --version
+python -m pip check
+python -m pytest prototype/tests -v
+```
+
+Tests cover the environment, known synthetic fill rates, stronger third
+harmonics, silence, steady and falling tones, white noise, lost tracking,
+arbitrary block sizes, stereo WAV output, and input-file protection. Causality
+tests compare a prefix processed alone with that prefix followed by different
+futures: all already emitted results must match exactly. Synthetic tests validate
+implementation under the ideal model, not real-recording percentage accuracy.
+
+## Structure
+
+```text
+prototype/
+  audio/               # Local test recordings (only its README is tracked)
+  src/run_prototype.py  # Edit audio filename here and run directly in VS Code
+  src/water_level.py    # Streaming estimator and command-line runner
+  tests/               # Environment, DSP, causality, and CLI tests
+  pytest.ini           # Test discovery and source import path
+  requirements.txt     # Pinned direct dependencies
+  output/              # Generated local results (ignored by Git)
+  .venv/               # Local virtual environment (ignored by Git)
+```
+
+Run `deactivate` to leave the virtual environment.
