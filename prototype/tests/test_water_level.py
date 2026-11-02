@@ -27,8 +27,8 @@ def synthetic_pour(duration=6.0, onset=0.5, rate=0.1, harmonic=False):
     return np.where(times >= onset, signal, 0)
 
 
-def process_blocks(samples, sizes=(512,)):
-    estimator = OnlineWaterLevelEstimator(SAMPLE_RATE)
+def process_blocks(samples, sizes=(512,), config=None):
+    estimator = OnlineWaterLevelEstimator(SAMPLE_RATE, config or Config(background_s=0))
     rows = []
     offset = 0
     block = 0
@@ -129,8 +129,8 @@ def test_incomplete_frame_is_not_zero_padded():
 def test_lower_tracking_gate_accepts_quiet_pour_without_changing_initial_model():
     samples = synthetic_pour()
     samples[3 * SAMPLE_RATE:] *= 0.025
-    strict = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-45))
-    quiet = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-60))
+    strict = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-45, background_s=0))
+    quiet = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-60, background_s=0))
     strict_rows = strict.process(samples)
     quiet_rows = quiet.process(samples)
     assert strict.model == quiet.model
@@ -161,7 +161,7 @@ def test_invalid_pcm_is_rejected(samples):
 
 
 def test_cli_streams_stereo_and_writes_timeline(tmp_path):
-    samples = synthetic_pour(duration=4)
+    samples = synthetic_pour(duration=4, onset=1.1)
     audio_path = tmp_path / "pour.wav"
     csv_path = tmp_path / "results.csv"
     text_path = tmp_path / "results.txt"
@@ -200,7 +200,7 @@ def test_vscode_runner_switches_files_and_preserves_prefix(tmp_path, monkeypatch
     audio_directory = tmp_path / "audio"
     audio_directory.mkdir()
     output_directory = tmp_path / "results"
-    samples = synthetic_pour(duration=4)
+    samples = synthetic_pour(duration=4, onset=1.1)
     sf.write(audio_directory / "first.wav", samples, SAMPLE_RATE, subtype="FLOAT")
     changed = samples.copy()
     changed[3 * SAMPLE_RATE:] = np.random.default_rng(7).normal(0, 0.1, SAMPLE_RATE)
@@ -226,3 +226,82 @@ def test_vscode_runner_switches_files_and_preserves_prefix(tmp_path, monkeypatch
     assert prefixes[0] == prefixes[1] == prefixes[2]
     assert any(row["estimated_percent"] for row in prefixes[0])
     assert sleeps and all(delay >= 0 for delay in sleeps)
+
+
+def machinery_noise(duration):
+    times = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
+    return sum(amplitude * np.sin(2 * np.pi * frequency * times)
+               for frequency, amplitude in [(60, 0.1), (120, 0.05), (300, 0.04), (350, 0.03)])
+
+
+@pytest.mark.parametrize("mode", ["hum", "white_noise", "silence"])
+def test_background_only_does_not_start_pouring(mode):
+    if mode == "hum":
+        samples = machinery_noise(5)
+    elif mode == "white_noise":
+        samples = np.random.default_rng(37).normal(0, 0.02, 5 * SAMPLE_RATE)
+    else:
+        samples = np.zeros(5 * SAMPLE_RATE)
+    estimator, rows = process_blocks(samples, config=Config())
+    assert all(r.status == "Background" for r in rows if r.time_s <= 1)
+    assert all(r.status == "Waiting" for r in rows if r.time_s > 1)
+    assert estimator.onset is None
+    assert estimator.model is None
+    assert not estimator.background_frames
+
+
+def test_known_pour_is_detected_over_louder_machinery():
+    samples = machinery_noise(6) + 0.25 * synthetic_pour(onset=1.4, rate=0.08)
+    estimator, rows = process_blocks(samples, config=Config())
+    valid = [r for r in rows if r.status == "Tracking"]
+    assert valid
+    assert 1.2 <= estimator.onset <= 1.6
+    assert valid[0].rate_percent_per_s == pytest.approx(8, abs=0.6)
+    assert all(r.estimated_percent is None for r in rows if r.time_s < estimator.calibration_time)
+    for row in valid:
+        assert row.estimated_percent == pytest.approx(8 * (row.time_s - 1.4), abs=2)
+
+
+def test_remaining_hum_does_not_keep_tracking_after_pouring_stops():
+    pouring = 0.25 * synthetic_pour(onset=1.2)
+    pouring[4 * SAMPLE_RATE:] = 0
+    _, rows = process_blocks(machinery_noise(6) + pouring, config=Config())
+    assert any(r.status == "Tracking" for r in rows if r.time_s < 4)
+    assert all(r.status == "Uncertain" and r.estimated_percent is None
+               for r in rows if r.time_s > 4.4)
+
+
+def test_background_profile_and_outputs_are_independent_of_future_and_chunks():
+    samples = machinery_noise(6) + 0.25 * synthetic_pour(onset=1.2)
+    cut = 3 * SAMPLE_RATE
+    prefix_estimator, prefix = process_blocks(samples[:cut], config=Config())
+    full_estimator, full = process_blocks(samples, config=Config())
+    changed = samples.copy()
+    changed[cut:] = np.random.default_rng(8).normal(0, 0.3, len(samples) - cut)
+    changed_estimator, changed_rows = process_blocks(changed, sizes=(1, 173, 2000), config=Config())
+    assert prefix == full[:len(prefix)] == changed_rows[:len(prefix)]
+    assert any(r.status == "Tracking" for r in prefix)
+    np.testing.assert_array_equal(prefix_estimator.background_power, full_estimator.background_power)
+    np.testing.assert_array_equal(prefix_estimator.background_power, changed_estimator.background_power)
+
+
+def test_background_boundary_excludes_crossing_frames():
+    samples = np.zeros(2 * SAMPLE_RATE)
+    samples[SAMPLE_RATE:] = synthetic_pour(duration=1, onset=0)
+    estimator, rows = process_blocks(samples, sizes=(333, 8192), config=Config())
+    np.testing.assert_array_equal(estimator.background_power, np.zeros(1025))
+    assert estimator.onset >= 1.0
+    assert all(r.estimated_percent is None for r in rows if r.time_s <= 1.0)
+
+
+def test_short_recording_does_not_complete_background_learning():
+    estimator, rows = process_blocks(machinery_noise(0.8), config=Config())
+    assert rows and all(r.status == "Background" for r in rows)
+    assert estimator.background_power is None
+    assert estimator.model is None
+
+
+@pytest.mark.parametrize("duration", [-1, float("nan"), float("inf"), 0.01])
+def test_invalid_background_duration_is_rejected(duration):
+    with pytest.raises(ValueError, match="Background duration"):
+        OnlineWaterLevelEstimator(SAMPLE_RATE, Config(background_s=duration))

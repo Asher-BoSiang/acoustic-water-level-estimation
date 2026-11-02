@@ -13,8 +13,12 @@ AUDIO_FILENAME = "watersound2.wav"
 # This runner analyzes audio; it does not play sound or video.
 REALTIME = True
 PRINT_INTERVAL_SECONDS = 0.5
-# Lower values accept quieter audio after calibration; onset stays at -45 dBFS.
-# Set -45.0 to reproduce the original gate, or -65.0 to try even quieter audio.
+# The initial interval must contain background only, with no pouring.
+# Set 0.0 to disable learning for files that start pouring immediately.
+BACKGROUND_SECONDS = 1.0
+BACKGROUND_MARGIN_DB = 6.0
+# Minimum residual signal level after background suppression.
+# Without background learning, this is the post-calibration activity gate.
 TRACKING_THRESHOLD_DBFS = -60.0
 OUTPUT_DIRECTORY = Path(__file__).resolve().parents[1] / "output"
 
@@ -28,6 +32,8 @@ def run() -> None:
         "--csv", str(OUTPUT_DIRECTORY / f"{output_stem}_frames.csv"),
         "--interval", str(PRINT_INTERVAL_SECONDS),
         "--tracking-dbfs", str(TRACKING_THRESHOLD_DBFS),
+        "--background-seconds", str(BACKGROUND_SECONDS),
+        "--background-margin-db", str(BACKGROUND_MARGIN_DB),
     ]
     if REALTIME:
         arguments.append("--realtime")

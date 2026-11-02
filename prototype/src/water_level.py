@@ -15,6 +15,7 @@ import time
 
 import numpy as np
 from scipy.signal import find_peaks
+from scipy.ndimage import median_filter
 import soundfile as sf
 
 
@@ -26,6 +27,8 @@ class Config:
     max_frequency: float = 8000.0
     activity_dbfs: float = -45.0
     tracking_dbfs: float = -60.0
+    background_s: float = 1.0
+    background_margin_db: float = 6.0
     onset_hold_s: float = 0.15
     calibration_s: float = 1.5
     history_s: float = 2.5
@@ -176,14 +179,24 @@ class OnlineWaterLevelEstimator:
             raise ValueError("Require history_s >= calibration_s > 0.")
         if not all(np.isfinite(level) and level <= 0 for level in (c.activity_dbfs, c.tracking_dbfs)):
             raise ValueError("Activity thresholds must be finite and at most 0 dBFS.")
+        if not np.isfinite(c.background_s) or c.background_s < 0:
+            raise ValueError("Background duration must be finite and nonnegative.")
+        if 0 < c.background_s < (c.frame_size + 2 * c.hop_size) / sample_rate:
+            raise ValueError("Background duration must cover at least three analysis frames, or be zero.")
+        if not np.isfinite(c.background_margin_db) or c.background_margin_db <= 0:
+            raise ValueError("Background margin must be finite and positive.")
         self.sample_rate = sample_rate
         self.window = np.hanning(c.frame_size)
         self.frequencies = np.fft.rfftfreq(c.frame_size, 1 / sample_rate)
         self.buffer = np.empty(0)
         self.processed_samples = 0
         self.spectrum = None
+        self.background_frames: list[np.ndarray] = []
+        self.background_power: np.ndarray | None = None
+        self.excess_dbfs = -240.0
         self.onset = None
         self.activity_start = None
+        self.activity_since = None
         self.history: deque[PitchFrame] = deque()
         self.last_history_time = -np.inf
         self.last_fit_time = -np.inf
@@ -212,11 +225,22 @@ class OnlineWaterLevelEstimator:
         magnitude = np.abs(np.fft.rfft((frame - frame.mean()) * self.window))
         alpha = np.exp(-c.hop_size / self.sample_rate / 0.04)
         self.spectrum = magnitude if self.spectrum is None else alpha * self.spectrum + (1 - alpha) * magnitude
-        db = 20 * np.log10(np.maximum(self.spectrum, 1e-12))
+        raw_db = 20 * np.log10(np.maximum(self.spectrum, 1e-12))
         band = (self.frequencies >= c.min_frequency) & (self.frequencies <= c.max_frequency)
+        db = raw_db
+        above_background = np.ones(len(db), dtype=bool)
+        if self.background_power is not None:
+            power = self.spectrum ** 2
+            above_background = power >= self.background_power * 10 ** (c.background_margin_db / 10)
+            excess = np.maximum(power - self.background_power, 0)
+            # Only energy clearly above the learned noise profile contributes.
+            excess = np.where(above_background, excess, 0)
+            band_power = 2 * np.sum(excess[band]) / (c.frame_size * np.sum(self.window ** 2))
+            self.excess_dbfs = 10 * np.log10(max(band_power, 1e-24))
+            db = 10 * np.log10(np.maximum(excess, 1e-24))
         peaks, properties = find_peaks(db, prominence=4.0)
         floor = np.median(db[band])
-        keep = band[peaks] & (db[peaks] >= floor + 8) & (db[peaks] >= db[band].max() - 25)
+        keep = band[peaks] & above_background[peaks] & (db[peaks] >= floor + 8) & (db[peaks] >= db[band].max() - 25)
         peaks = peaks[keep]
         prominence = properties["prominences"][keep]
         if not len(peaks):
@@ -224,32 +248,56 @@ class OnlineWaterLevelEstimator:
         strength = 10 ** ((db[peaks] - db[band].max()) / 40) * np.minimum(prominence / 12, 1)
         order = np.argsort(strength)[-8:][::-1]
         peaks, strength = peaks[order], strength[order]
-        left, middle, right = db[peaks - 1], db[peaks], db[peaks + 1]
-        offset = 0.5 * (left - right) / (left - 2 * middle + right)
+        # Refine using the original spectrum, not edges created by suppression.
+        left, middle, right = raw_db[peaks - 1], raw_db[peaks], raw_db[peaks + 1]
+        curvature = left - 2 * middle + right
+        offset = np.divide(0.5 * (left - right), curvature,
+                           out=np.zeros_like(curvature), where=np.abs(curvature) > 1e-12)
         refined = (peaks + np.clip(offset, -0.5, 0.5)) * self.sample_rate / c.frame_size
         return PitchFrame(center_time, refined, strength)
 
     def _analyze(self, frame: np.ndarray, end_time: float) -> Estimate:
         c = self.config
         center_time = end_time - c.frame_size / (2 * self.sample_rate)
+        if c.background_s > 0 and self.background_power is None:
+            if end_time <= c.background_s:
+                magnitude = np.abs(np.fft.rfft((frame - frame.mean()) * self.window))
+                self.background_frames.append(magnitude ** 2)
+                return Estimate(end_time, "Background", reason="Learning background only; do not pour yet.")
+            # Frames crossing the boundary never enter the noise profile.
+            self.background_power = np.quantile(self.background_frames, 0.8, axis=0)
+            # Avoid undersampled low bins in broadband noise without flattening
+            # genuine narrow hum peaks in the learned profile.
+            self.background_power = np.maximum(
+                self.background_power, median_filter(self.background_power, size=5, mode="nearest")
+            )
+            self.background_frames.clear()
         rms = np.sqrt(np.mean((frame - frame.mean()) ** 2))
         # Keep onset and calibration selective; allow quieter audio once calibrated.
         threshold = c.activity_dbfs if self.model is None else c.tracking_dbfs
         active = 20 * np.log10(max(rms, 1e-12)) >= threshold
         peaks = self._peaks(frame, center_time)
+        if self.background_power is not None:
+            # Machinery cannot trigger onset merely by being loud: activity must
+            # contain in-band peaks above its prior spectrum and an absolute floor.
+            active = self.excess_dbfs >= c.tracking_dbfs and len(peaks.frequencies) > 0
         if self.onset is None:
             if active:
                 if self.activity_start is None:
-                    self.activity_start = max(0, end_time - c.frame_size / self.sample_rate)
-                if end_time - self.activity_start >= c.onset_hold_s:
+                    self.activity_start = max(c.background_s, end_time - c.frame_size / self.sample_rate)
+                    self.activity_since = end_time
+                confirmation_start = self.activity_since if self.background_power is not None else self.activity_start
+                if end_time - confirmation_start >= c.onset_hold_s:
                     self.onset = self.activity_start
             else:
                 self.activity_start = None
+                self.activity_since = None
                 self.history.clear()
             if self.activity_start is not None:
                 self._remember(peaks)
             if self.onset is None:
-                return Estimate(end_time, "Waiting", reason="Waiting for sustained audio.")
+                reason = "Waiting for sustained audio above the learned background." if self.background_power is not None else "Waiting for sustained audio."
+                return Estimate(end_time, "Waiting", reason=reason)
 
         if self.model is None:
             self._remember(peaks if active else PitchFrame(center_time, np.empty(0), np.empty(0)))
@@ -271,7 +319,8 @@ class OnlineWaterLevelEstimator:
         predicted_inverse = model.intercept + model.slope * (center_time - self.onset)
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
-            return Estimate(end_time, "Uncertain", **metadata, reason="No reliable current audio; prediction withheld.")
+            reason = "Insufficient signal above the learned background; prediction withheld." if self.background_power is not None else "No reliable current audio; prediction withheld."
+            return Estimate(end_time, "Uncertain", **metadata, reason=reason)
         if predicted_inverse <= 0:
             return Estimate(end_time, "Uncertain", **metadata, reason="Initial model extrapolation is exhausted.")
         distance = np.abs(peaks.frequencies * predicted_inverse - 1)
@@ -317,7 +366,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--interval", type=float, default=0.5, help="Timeline interval in seconds (default: 0.5).")
     parser.add_argument("--realtime", action="store_true", help="Pace input by the audio clock.")
     parser.add_argument("--tracking-dbfs", type=float, default=Config().tracking_dbfs,
-                        help="Post-calibration activity gate in dBFS (default: -60; onset stays at -45).")
+                        help="Signal floor in dBFS (default: -60); applies to background-subtracted energy when enabled.")
+    parser.add_argument("--background-seconds", type=float, default=Config().background_s,
+                        help="Initial background-only duration (default: 1.0); use 0 to disable learning.")
+    parser.add_argument("--background-margin-db", type=float, default=Config().background_margin_db,
+                        help="Required spectral power margin above background (default: 6 dB).")
     args = parser.parse_args(argv)
     if not np.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be a finite positive number.")
@@ -334,7 +387,13 @@ def main(argv: list[str] | None = None) -> None:
             audio = stack.enter_context(sf.SoundFile(args.audio))
         except (OSError, sf.LibsndfileError) as error:
             parser.error(str(error))
-        estimator = OnlineWaterLevelEstimator(audio.samplerate, Config(tracking_dbfs=args.tracking_dbfs))
+        try:
+            estimator = OnlineWaterLevelEstimator(audio.samplerate, Config(
+                tracking_dbfs=args.tracking_dbfs, background_s=args.background_seconds,
+                background_margin_db=args.background_margin_db,
+            ))
+        except ValueError as error:
+            parser.error(str(error))
         text_file = None
         writer = None
         for path in (args.csv, args.text):
@@ -355,7 +414,11 @@ def main(argv: list[str] | None = None) -> None:
         emit("Assumptions: initially empty cylindrical cup, constant flow, negligible open-end correction.")
         emit("Percentages are model approximations, not ground-truth capacity measurements.")
         emit("Rows use only audio received by their timestamps; calibration does not backfill earlier rows.")
-        emit(f"Activity gates: onset/calibration {estimator.config.activity_dbfs:g} dBFS; tracking {estimator.config.tracking_dbfs:g} dBFS.")
+        if estimator.config.background_s > 0:
+            emit(f"Background-only learning: first {estimator.config.background_s:g} s. Do not pour during this interval.")
+            emit(f"Required excess: {estimator.config.background_margin_db:g} dB above background; residual signal floor {estimator.config.tracking_dbfs:g} dBFS.")
+        else:
+            emit(f"Activity gates: onset/calibration {estimator.config.activity_dbfs:g} dBFS; tracking {estimator.config.tracking_dbfs:g} dBFS.")
         next_report = 0.0
         clock_start = time.monotonic()
         read_samples = 0

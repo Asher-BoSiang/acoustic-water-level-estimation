@@ -26,6 +26,8 @@ top of the file:
 ```python
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
 AUDIO_FILENAME = "watersound2.wav"
+BACKGROUND_SECONDS = 1.0
+BACKGROUND_MARGIN_DB = 6.0
 ```
 
 Put test WAV files in `prototype/audio/` and change only `AUDIO_FILENAME` to test
@@ -41,13 +43,26 @@ an earlier estimate. Results are saved under `prototype/output/` as
 `<audio-name>_timeline.txt` and `<audio-name>_frames.csv`; rerunning the same input
 overwrites those two result files.
 
-`TRACKING_THRESHOLD_DBFS = -60.0` accepts quieter audio after calibration.
-More negative values (for example, -65) admit softer sounds; -45 reproduces the
-original gate. Onset detection and initial calibration still use -45 dBFS to
-avoid treating quiet leading background audio as the start of pouring. The
-command-line equivalent is `--tracking-dbfs -60`. The active thresholds are
-printed at startup. This quiet-recording setting is experimental: more accepted
-frames do not establish better water-level accuracy.
+`BACKGROUND_SECONDS = 1.0` reserves the first second for background-only learning.
+This interval must contain the running machinery or other background sound, but
+no pouring. Change it to match a known background-only prefix; set it to `0.0`
+to disable learning when a recording starts pouring immediately. The program
+does not automatically verify that the selected interval contains no pouring.
+
+`BACKGROUND_MARGIN_DB = 6.0` requires candidate spectral power to exceed the
+learned background by 6 dB (about four times its power). Larger values reject
+more background but can also lose weak pouring sounds. With learning enabled,
+`TRACKING_THRESHOLD_DBFS = -60.0` is an additional floor on the remaining
+in-band signal, used for onset, calibration, and tracking. Loud background alone
+cannot satisfy these checks. The frozen background profile is not updated from
+later pouring audio; changed machinery noise can still cause failures.
+
+The command-line settings are `--background-seconds 1`,
+`--background-margin-db 6`, and `--tracking-dbfs -60`. With
+`--background-seconds 0`, the original amplitude-only behavior is available:
+onset/calibration use -45 dBFS and tracking uses the configured level. Add
+`--tracking-dbfs -45` to reproduce the earlier strict gate. Active settings are
+printed at startup. More accepted frames do not establish better fill accuracy.
 
 The original command-line entry point is also available:
 
@@ -82,6 +97,7 @@ is approximately 13.83 percentage points/s (fit R-squared 0.943). Example emitte
 estimates are 28.3% at 5.003 s and 56.1% at 7.008 s. The last accepted estimate is
 65.1% at 7.659 s; later rows withhold the percentage. The end of the file is never
 treated as 100%. No independent measured water levels are available for this clip.
+These historical numbers use background learning disabled.
 
 ## Model and meaning of the percentage
 
@@ -126,22 +142,32 @@ time-to-fill discussion in
 2. Analyze trailing 2048-sample frames with mean removal, a Hann window, and FFT.
    At 48 kHz this means a 42.7 ms frame and a 10.7 ms hop. Output timestamps mark
    frame availability; internal pitch observations use frame center times.
-3. Require RMS activity above -45 dBFS for 0.15 s. The first qualifying frame's
-   start estimates t0, with roughly frame-scale timing uncertainty.
-4. Smooth spectral magnitudes using past frames and retain up to eight prominent
-   peaks. After at least 1.5 s, search past candidates for a decreasing line in
+3. During the configured background interval, collect only frames whose end time
+   falls within that interval and emit `Background`, without a percentage. Freeze
+   the 80th percentile of power in each frequency bin. A five-bin median floor
+   protects against undersampled noise bins while retaining narrow hum peaks.
+   Frames crossing the interval boundary never enter the profile.
+4. Smooth spectral magnitudes using past frames. Subtract the frozen background
+   power and discard bins below the required margin above background. Use the
+   residual in-band level and surviving peaks to detect activity sustained for
+   0.15 s. The first qualifying frame's start estimates t0, clamped to the end
+   of background learning. Detection and smoothing can delay this estimate.
+5. Retain up to eight prominent residual peaks; refine frequencies using the
+   original spectrum to avoid artificial subtraction edges. After at least
+   1.5 s of onset history, search past candidates for a decreasing line in
    inverse frequency. Reject low coverage, small changes, large residuals, or
    poor fits. Retry with a bounded 2.5 s history if necessary.
-5. Freeze a and b when a valid fit becomes available. Earlier rows remain
+6. Freeze a and b when a valid fit becomes available. Earlier rows remain
    unavailable; calibration never backfills them. The rate stays fixed.
-6. After calibration, lower the RMS activity gate to -60 dBFS (configurable).
-   Match current peaks to the initial trajectory within 6%. Emit its prediction
+7. Match current background-suppressed peaks to the initial trajectory within
+   6%. Emit its prediction
    only when current evidence supports it. CSV additionally records the acoustic
    estimate using a trailing five-value median of inverse pitch. Silence, missing
    peaks, model disagreement, or out-of-range predictions withhold the percentage.
 
 | Status | Meaning |
 | --- | --- |
+| Background | Learning the initial background-only spectrum; percentage unavailable. |
 | Waiting | No sustained audio onset detected yet. |
 | Calibrating | Collecting a stable rising resonance; percentage unavailable. |
 | Tracking | Current audio supports the initial model; approximate percentage emitted. |
@@ -161,6 +187,10 @@ The displayed percentage uses the frozen initial rate multiplied by elapsed
 pouring time; current pitch validates that prediction. An incorrect initial rate
 or onset therefore affects subsequent percentages. A steady audio/video offset
 can affect a visual comparison, but it does not correct those model errors.
+
+Disabling background learning skips its collection and subtraction and restores
+the original amplitude-only onset detector. Background-only recordings shorter
+than the learning interval do not complete initialization or produce estimates.
 
 The onset detector is an activity heuristic, not a trained pouring classifier.
 Smoothing introduces lag, and the peak search can follow the wrong resonance.
@@ -183,6 +213,9 @@ arbitrary block sizes, stereo WAV output, and input-file protection. Causality
 tests compare a prefix processed alone with that prefix followed by different
 futures: all already emitted results must match exactly. Synthetic tests validate
 implementation under the ideal model, not real-recording percentage accuracy.
+Background-specific tests cover machinery-only and noise-only recordings,
+known pours under louder hum, exact profile boundaries, short inputs, and
+unchanged profiles/results when only future audio or block sizes change.
 
 ## Structure
 
