@@ -13,9 +13,11 @@ dist/
 .coverage.*
 htmlcov/
 
-# Local recordings and generated output
-/prototype/audio/*
-!/prototype/audio/README.md
+# Audio assets: track WAV files and their documentation
+/prototype/audio/**
+!/prototype/audio/**/
+!/prototype/audio/**/*.wav
+!/prototype/audio/**/README.md
 /prototype/output/
 
 # Local configuration and OS files

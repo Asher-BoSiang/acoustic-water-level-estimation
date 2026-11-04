@@ -31,8 +31,7 @@ BACKGROUND_MARGIN_DB = 6.0
 ```
 
 Put test WAV files in `prototype/audio/` and change only `AUDIO_FILENAME` to test
-them. Recordings are local files excluded from Git; supply your own after cloning
-the repository. Select `prototype/.venv/bin/python` as the
+them. WAV recordings and filtered WAV exports can be tracked in Git. Select `prototype/.venv/bin/python` as the
 Python interpreter, then use **Run Python File in Terminal**. No command-line
 arguments are needed. Paths are independent of the terminal's working directory.
 
@@ -86,7 +85,7 @@ python prototype/src/water_level.py "prototype/audio/Water Sound Effect.wav" \
   --csv prototype/output/water_sound_effect.csv
 ```
 
-Local recordings and generated outputs are ignored by Git. The module also exposes
+WAV recordings can be tracked in Git; generated text, CSV, and plots are ignored. The module also exposes
 `OnlineWaterLevelEstimator(sample_rate).process(mono_samples)` for future capture
 integration. Keep the same instance across blocks; create a new one for a new pour.
 
@@ -253,7 +252,7 @@ inputs to fitting, candidate selection, or parameter tuning.
 
 ```text
 prototype/
-  audio/               # Local test recordings (only its README is tracked)
+  audio/               # WAV recordings, including filtered/ listening exports
   src/run_prototype.py  # Edit audio filename here and run directly in VS Code
   src/water_level.py    # Streaming estimator and command-line runner
   src/pitch_tracking.py # Competing trajectories and prospective validation
@@ -265,3 +264,17 @@ prototype/
 ```
 
 Run `deactivate` to leave the virtual environment.
+
+## Predicted-frequency listening export
+
+Run `prototype/.venv/bin/python prototype/src/filter_audio.py` to export the
+selected recording to `prototype/audio/filtered/<name>_predicted_band.wav`.
+The causal IIR passband follows the model available before each audio block;
+its width is 12% of the predicted frequency. Only the predicted resonance is
+retained by default. `HARMONICS`, `RELATIVE_BANDWIDTH`, and `OUTPUT_GAIN` in
+`filter_audio.py` control the listening experiment. Silence replaces intervals
+without supported tracking. Output uses fixed gain, preserves sample count and
+sample rate, and is mono PCM16. It filters the original waveform, while the
+existing background-suppressed analysis supplies the trajectory. The filtered
+audio is not fed back into water-level estimation. A cleaner sound does not
+establish correct pitch selection or fill accuracy. WAV exports are Git-eligible.
