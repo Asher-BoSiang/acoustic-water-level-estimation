@@ -99,6 +99,19 @@ estimates are 28.3% at 5.003 s and 56.1% at 7.008 s. The last accepted estimate 
 treated as 100%. No independent measured water levels are available for this clip.
 These historical numbers use background learning disabled.
 
+## Background spectrum diagnostics
+
+Run `prototype/.venv/bin/python prototype/src/plot_background.py` to visualize
+`AUDIO_FILENAME` and the background settings from `run_prototype.py`. The script
+saves full-band (0–8000 Hz) and zoomed (0–2000 Hz) PNG comparisons in
+`prototype/output/`: the learned background, spectra before suppression,
+power subtraction alone, and subtraction with the background margin gate.
+All maps share a fixed power scale. Gray regions have no suppression output
+because background learning is still in progress. Before-suppression frames
+are unsmoothed during learning and causally smoothed afterward, matching the
+estimator. The diagnostic replays the causal estimator; it does not alter its
+settings or estimates. These spectra precede additional peak-selection checks.
+
 ## Model and meaning of the percentage
 
 For cup height H, water height h, radius R, sound speed c, and open-end correction
