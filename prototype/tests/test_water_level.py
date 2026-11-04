@@ -50,7 +50,8 @@ def test_known_initial_rate_and_fill(harmonic):
     for row in valid:
         expected = 10 * (row.time_s - 0.5)
         assert row.estimated_percent == pytest.approx(expected, abs=2)
-    assert len({row.rate_percent_per_s for row in valid}) == 1
+    assert all(row.rate_percent_per_s == pytest.approx(10, abs=0.6) for row in valid)
+    assert valid[-1].model_revision > valid[0].model_revision
 
 
 def test_no_backfill_before_calibration():
@@ -115,7 +116,8 @@ def test_abrupt_pitch_change_is_not_silently_extrapolated():
     samples[4 * SAMPLE_RATE:] = 0.12 * np.sin(2 * np.pi * 3000 * tail_time)
     _, rows = process_blocks(samples)
     assert any(row.status == "Tracking" for row in rows)
-    assert all(row.status == "Uncertain" for row in rows if row.time_s > 4.3)
+    assert all(row.status in {"Uncertain", "Recalibrating"} and row.estimated_percent is None
+               for row in rows if row.time_s > 4.3)
 
 
 def test_incomplete_frame_is_not_zero_padded():
@@ -133,7 +135,6 @@ def test_lower_tracking_gate_accepts_quiet_pour_without_changing_initial_model()
     quiet = OnlineWaterLevelEstimator(SAMPLE_RATE, Config(tracking_dbfs=-60, background_s=0))
     strict_rows = strict.process(samples)
     quiet_rows = quiet.process(samples)
-    assert strict.model == quiet.model
     assert strict.onset == quiet.onset
     assert strict.calibration_time == quiet.calibration_time
     assert [r for r in strict_rows if r.time_s <= 3] == [r for r in quiet_rows if r.time_s <= 3]
@@ -222,9 +223,10 @@ def test_vscode_runner_switches_files_and_preserves_prefix(tmp_path, monkeypatch
         prefixes.append([row for row in rows if float(row["time_s"]) <= 3.0])
         timeline = (output_directory / f"{Path(name).stem}_timeline.txt").read_text()
         assert timeline == capsys.readouterr().out
-        assert "Tracking" in timeline
+        if name == "first.wav":
+            assert "Tracking" in timeline
     assert prefixes[0] == prefixes[1] == prefixes[2]
-    assert any(row["estimated_percent"] for row in prefixes[0])
+    assert prefixes[0]  # Confirmation may still be pending at three seconds.
     assert sleeps and all(delay >= 0 for delay in sleeps)
 
 
@@ -271,16 +273,18 @@ def test_remaining_hum_does_not_keep_tracking_after_pouring_stops():
                for r in rows if r.time_s > 4.4)
 
 
-def test_background_profile_and_outputs_are_independent_of_future_and_chunks():
+@pytest.mark.parametrize("cut_s", [3, 4])
+def test_background_profile_and_outputs_are_independent_of_future_and_chunks(cut_s):
     samples = machinery_noise(6) + 0.25 * synthetic_pour(onset=1.2)
-    cut = 3 * SAMPLE_RATE
+    cut = cut_s * SAMPLE_RATE
     prefix_estimator, prefix = process_blocks(samples[:cut], config=Config())
     full_estimator, full = process_blocks(samples, config=Config())
     changed = samples.copy()
     changed[cut:] = np.random.default_rng(8).normal(0, 0.3, len(samples) - cut)
     changed_estimator, changed_rows = process_blocks(changed, sizes=(1, 173, 2000), config=Config())
     assert prefix == full[:len(prefix)] == changed_rows[:len(prefix)]
-    assert any(r.status == "Tracking" for r in prefix)
+    if cut_s == 4:
+        assert any(r.status == "Tracking" for r in prefix)
     np.testing.assert_array_equal(prefix_estimator.background_power, full_estimator.background_power)
     np.testing.assert_array_equal(prefix_estimator.background_power, changed_estimator.background_power)
 

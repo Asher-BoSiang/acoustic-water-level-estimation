@@ -117,7 +117,7 @@ or an equivalent calibration. This prototype neglects the end correction:
 
 ```text
 k = -b / a                               fraction per second
-estimated_percent(t) = 100 * k * (t - t0)  initial-rate prediction
+estimated_percent(t) = 100 * k * (t - t0)  current validated rate
 acoustic_percent(t) = 100 * [1 - (1/f(t)) / a]
 ```
 
@@ -154,28 +154,42 @@ time-to-fill discussion in
    of background learning. Detection and smoothing can delay this estimate.
 5. Retain up to eight prominent residual peaks; refine frequencies using the
    original spectrum to avoid artificial subtraction edges. After at least
-   1.5 s of onset history, search past candidates for a decreasing line in
-   inverse frequency. Reject low coverage, small changes, large residuals, or
-   poor fits. Retry with a bounded 2.5 s history if necessary.
-6. Freeze a and b when a valid fit becomes available. Earlier rows remain
-   unavailable; calibration never backfills them. The rate stays fixed.
-7. Match current background-suppressed peaks to the initial trajectory within
-   6%. Emit its prediction
-   only when current evidence supports it. CSV additionally records the acoustic
-   estimate using a trailing five-value median of inverse pitch. Silence, missing
-   peaks, model disagreement, or out-of-range predictions withhold the percentage.
+   1.5 s of onset history, search a bounded 2.5 s history for decreasing lines in
+   inverse frequency. Consider fundamental, third, and fifth harmonic explanations.
+   Reject low coverage, small changes, large residuals, poor fits, or discontinuities.
+6. Maintain up to four competing trajectories. Every 0.25 s, search all recent
+   peaks independently of the active model. Validate existing candidates against
+   newly received observations before refitting. Require at least 0.5 s of
+   consecutive prospective support before accepting a candidate. This adds startup
+   delay compared with accepting the first fitted line.
+7. Update both intercept and slope with a smoothing gain of 0.35. Competing
+   trajectories can replace the active model after sustained stronger evidence;
+   stale or unsupported models lose confirmation. A replacement produces a
+   `Recalibrating` interval. Earlier rows are never rewritten. The inferred onset
+   remains fixed, so an incorrect onset can still bias subsequent estimates.
+8. Match current peaks to the selected trajectory or its odd harmonics within
+   6%. Emit the current rate times elapsed pouring time only when current audio
+   supports the model. CSV also records an acoustic estimate using a trailing
+   five-value median of inverse pitch. Silence, missing peaks, unconfirmed models,
+   or out-of-range predictions withhold the percentage. No final pitch or duration
+   is used as a calibration target.
 
 | Status | Meaning |
 | --- | --- |
 | Background | Learning the initial background-only spectrum; percentage unavailable. |
 | Waiting | No sustained audio onset detected yet. |
 | Calibrating | Collecting a stable rising resonance; percentage unavailable. |
-| Tracking | Current audio supports the initial model; approximate percentage emitted. |
+| Tracking | Current audio supports the validated model; approximate percentage emitted. |
+| Recalibrating | Rechecking or replacing a model; percentage withheld. |
 | Uncertain | Current evidence is missing or inconsistent; percentage withheld. |
 
 CSV also includes rate in percentage points per second, inferred onset,
-calibration availability time, initial fit R-squared, and a reason. R-squared
-measures an initial line fit, not probability of a correct water level. The final
+calibration availability time, latest supporting fit R-squared, and a reason.
+Additional diagnostics include `observed_peak_hz`, inferred `harmonic`, `model_id`,
+`model_revision`, `model_updated_s`, and `candidate_count`. Reported `pitch_hz`
+is the selected model's harmonic-normalized resonance; it is not a verified
+fundamental. R-squared describes the supporting fit before parameter smoothing,
+not the probability of a correct water level. The final
 incomplete frame is not padded or reported.
 
 Times are relative to the start of the audio file, including leading silence,
@@ -183,9 +197,10 @@ not the start of pouring or video playback. An estimate stamped 3.000 s or earli
 uses only samples from the first 3.000 s. Frame boundaries may instead produce a
 row such as 3.008 s; that row is labeled 3.008 s and may use audio through that
 time. If calibration is not ready, no percentage is emitted or later backfilled.
-The displayed percentage uses the frozen initial rate multiplied by elapsed
-pouring time; current pitch validates that prediction. An incorrect initial rate
-or onset therefore affects subsequent percentages. A steady audio/video offset
+The displayed percentage uses the currently validated rate multiplied by elapsed
+pouring time. Rates can be revised as new evidence arrives, so successive
+percentages can jump or decrease during correction even under constant flow.
+A persistent wrong resonance or incorrect onset can still bias the estimates. A steady audio/video offset
 can affect a visual comparison, but it does not correct those model errors.
 
 Disabling background learning skips its collection and subtraction and restores
@@ -195,8 +210,8 @@ than the learning interval do not complete initialization or produce estimates.
 The onset detector is an activity heuristic, not a trained pouring classifier.
 Smoothing introduces lag, and the peak search can follow the wrong resonance.
 Music, speech, changed flow, pauses, and narrow-neck vessels can invalidate this
-model. This version does not adapt the rate or automatically restart; recording
-gain can also require a different activity threshold. Settings are in `Config`.
+model. This version adapts the rate but does not automatically restart a pour;
+recording gain can also require a different activity threshold. Settings are in `Config`.
 No measured capacity accuracy or reliable 90% warning is claimed.
 
 ## Verification
@@ -216,6 +231,10 @@ implementation under the ideal model, not real-recording percentage accuracy.
 Background-specific tests cover machinery-only and noise-only recordings,
 known pours under louder hum, exact profile boundaries, short inputs, and
 unchanged profiles/results when only future audio or block sizes change.
+Tracker tests cover competing rates, recovery from an incorrect early trajectory,
+first/third/fifth harmonic changes, brief distractors, and the requirement for
+new observations before confirmation. User-provided visual percentages are not
+inputs to fitting, candidate selection, or parameter tuning.
 
 ## Structure
 
@@ -224,6 +243,7 @@ prototype/
   audio/               # Local test recordings (only its README is tracked)
   src/run_prototype.py  # Edit audio filename here and run directly in VS Code
   src/water_level.py    # Streaming estimator and command-line runner
+  src/pitch_tracking.py # Competing trajectories and prospective validation
   tests/               # Environment, DSP, causality, and CLI tests
   pytest.ini           # Test discovery and source import path
   requirements.txt     # Pinned direct dependencies

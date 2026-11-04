@@ -1,4 +1,4 @@
-"""Causal, empty-start pouring estimator using an initial inverse-pitch slope.
+"""Causal empty-start pouring estimator with competing inverse-pitch models.
 
 Percentages neglect the open-end correction and are acoustic approximations,
 not calibrated measurements of total capacity. No recording length is used.
@@ -17,6 +17,8 @@ import numpy as np
 from scipy.signal import find_peaks
 from scipy.ndimage import median_filter
 import soundfile as sf
+
+from pitch_tracking import Model, MultiTrackTracker, PitchFrame
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,13 @@ class Config:
     minimum_r_squared: float = 0.65
     maximum_relative_error: float = 0.045
     maximum_rate: float = 0.6
+    max_hypotheses: int = 4
+    confirmation_s: float = 0.5
+    association_tolerance: float = 0.10
+    association_rate_tolerance: float = 0.25
+    model_update_gain: float = 0.35
+    switch_margin: float = 0.15
+    stale_model_s: float = 0.75
 
 
 @dataclass(frozen=True)
@@ -52,115 +61,12 @@ class Estimate:
     calibration_time_s: float | None = None
     fit_r_squared: float | None = None
     reason: str = ""
-
-
-@dataclass(frozen=True)
-class PitchFrame:
-    time_s: float
-    frequencies: np.ndarray
-    strengths: np.ndarray
-
-
-@dataclass(frozen=True)
-class Model:
-    intercept: float
-    slope: float
-    r_squared: float
-    coverage: float
-
-
-def fit_initial_model(frames: list[PitchFrame], onset: float, config: Config) -> Model | None:
-    """Find a rising resonance using only the already received calibration buffer.
-
-    Candidate lines join early and late spectral peaks. Score their support
-    across all past frames, then reject outliers and refit in inverse Hz.
-    A constant harmonic multiple gives the same normalized filling rate.
-    """
-    if len(frames) < 20:
-        return None
-    times = np.array([frame.time_s - onset for frame in frames])
-    if times[-1] - times[0] < config.calibration_s * 0.8:
-        return None
-    width = 8
-    frequencies = np.full((len(frames), width), np.nan)
-    strengths = np.zeros_like(frequencies)
-    for i, frame in enumerate(frames):
-        size = len(frame.frequencies)
-        frequencies[i, :size] = frame.frequencies
-        strengths[i, :size] = frame.strengths
-
-    early = np.flatnonzero(times <= times[0] + 0.3 * (times[-1] - times[0]))
-    late = np.flatnonzero(times >= times[-1] - 0.3 * (times[-1] - times[0]))
-    early = early[np.linspace(0, len(early) - 1, min(5, len(early))).astype(int)]
-    late = late[np.linspace(0, len(late) - 1, min(5, len(late))).astype(int)]
-    candidates = []
-    for i in early:
-        for j in late:
-            for f0 in frames[i].frequencies:
-                for f1 in frames[j].frequencies:
-                    slope = (1 / f1 - 1 / f0) / (times[j] - times[i])
-                    intercept = 1 / f0 - slope * times[i]
-                    if intercept > 0 and 0.005 < -slope / intercept < config.maximum_rate:
-                        candidates.append((intercept, slope))
-    if not candidates:
-        return None
-
-    # Score in batches to bound temporary memory even for a busy spectrum.
-    ranked = []
-    for start in range(0, len(candidates), 128):
-        lines = np.array(candidates[start:start + 128])
-        inverse = lines[:, 0, None] + lines[:, 1, None] * times
-        valid = np.all(inverse > 0, axis=1)
-        predicted = 1 / np.maximum(inverse, 1e-12)
-        distance = np.abs(frequencies[None, :, :] / predicted[:, :, None] - 1)
-        support = np.where(
-            distance <= config.match_tolerance,
-            strengths[None, :, :] * (1 - (distance / config.match_tolerance) ** 2),
-            0,
-        )
-        scores = np.max(support, axis=2).mean(axis=1)
-        for index in np.argsort(scores)[-8:]:
-            if valid[index]:
-                ranked.append((scores[index], *lines[index]))
-
-    best = None
-    best_score = -np.inf
-    for score, intercept, slope in sorted(ranked, reverse=True)[:24]:
-        for _ in range(3):
-            predicted_inverse = intercept + slope * times
-            if np.any(predicted_inverse <= 0):
-                break
-            distance = np.abs(frequencies * predicted_inverse[:, None] - 1)
-            matches = np.where(np.isfinite(distance), distance, np.inf).argmin(axis=1)
-            selected = frequencies[np.arange(len(times)), matches]
-            error = np.abs(selected * predicted_inverse - 1)
-            inliers = np.isfinite(selected) & (error <= config.match_tolerance)
-            if np.count_nonzero(inliers) < 15:
-                break
-            x = times[inliers]
-            y = 1 / selected[inliers]
-            slope, intercept = np.polyfit(x, y, 1)
-        else:
-            fitted = intercept + slope * x
-            residual = np.sum((y - fitted) ** 2)
-            variance = np.sum((y - y.mean()) ** 2)
-            r_squared = 1 - residual / max(variance, 1e-24)
-            relative_error = np.sqrt(np.mean(((y - fitted) / y) ** 2))
-            coverage = float(inliers.mean())
-            span = x[-1] - x[0]
-            if (
-                intercept > 0
-                and 0.005 < -slope / intercept < config.maximum_rate
-                and -slope * span / intercept >= 0.05
-                and span >= config.calibration_s * 0.8
-                and coverage >= config.minimum_coverage
-                and r_squared >= config.minimum_r_squared
-                and relative_error <= config.maximum_relative_error
-                and score > best_score
-            ):
-                best = Model(float(intercept), float(slope), float(r_squared), coverage)
-                best_score = score
-    return best
+    observed_peak_hz: float | None = None
+    harmonic: int | None = None
+    model_id: int | None = None
+    model_revision: int = 0
+    model_updated_s: float | None = None
+    candidate_count: int = 0
 
 
 class OnlineWaterLevelEstimator:
@@ -185,6 +91,12 @@ class OnlineWaterLevelEstimator:
             raise ValueError("Background duration must cover at least three analysis frames, or be zero.")
         if not np.isfinite(c.background_margin_db) or c.background_margin_db <= 0:
             raise ValueError("Background margin must be finite and positive.")
+        if not 1 <= c.max_hypotheses <= 8:
+            raise ValueError("Use between one and eight hypotheses.")
+        if not 0 < c.model_update_gain <= 1 or c.confirmation_s <= 0:
+            raise ValueError("Require 0 < model_update_gain <= 1 and confirmation_s > 0.")
+        if c.fit_interval_s <= 0 or c.stale_model_s < c.fit_interval_s:
+            raise ValueError("Require stale_model_s >= fit_interval_s > 0.")
         self.sample_rate = sample_rate
         self.window = np.hanning(c.frame_size)
         self.frequencies = np.fft.rfftfreq(c.frame_size, 1 / sample_rate)
@@ -201,6 +113,8 @@ class OnlineWaterLevelEstimator:
         self.last_history_time = -np.inf
         self.last_fit_time = -np.inf
         self.model: Model | None = None
+        self.tracker = MultiTrackTracker(c)
+        self.previous_track_id = None
         self.calibration_time = None
         self.pitch_history: deque[float] = deque(maxlen=5)
 
@@ -299,48 +213,61 @@ class OnlineWaterLevelEstimator:
                 reason = "Waiting for sustained audio above the learned background." if self.background_power is not None else "Waiting for sustained audio."
                 return Estimate(end_time, "Waiting", reason=reason)
 
+        # Keep searching all recent spectral candidates, including when the
+        # accepted model rejects a frame. Never train only on its accepted peaks.
+        self._remember(peaks if active else PitchFrame(center_time, np.empty(0), np.empty(0)))
+        if end_time - self.onset >= c.calibration_s and end_time - self.last_fit_time >= c.fit_interval_s:
+            self.last_fit_time = end_time
+            self.tracker.update(list(self.history), self.onset, end_time)
+        track = self.tracker.active
+        if self.tracker.ready and track is not None:
+            self.model = track.model
+            if self.previous_track_id != track.identifier:
+                self.pitch_history.clear()
+                self.previous_track_id = track.identifier
+            if self.calibration_time is None:
+                self.calibration_time = end_time
         if self.model is None:
-            self._remember(peaks if active else PitchFrame(center_time, np.empty(0), np.empty(0)))
-            if end_time - self.onset >= c.calibration_s and end_time - self.last_fit_time >= c.fit_interval_s:
-                self.last_fit_time = end_time
-                self.model = fit_initial_model(list(self.history), self.onset, c)
-                if self.model is not None:
-                    self.calibration_time = end_time
-            if self.model is None:
-                return Estimate(end_time, "Calibrating", onset_s=self.onset, reason="Need a stable rising resonance.")
+            return Estimate(end_time, "Calibrating", onset_s=self.onset,
+                            candidate_count=len(self.tracker.tracks),
+                            reason="Comparing resonance candidates and validating them on new audio.")
 
         model = self.model
         metadata = dict(
-            rate_percent_per_s=-100 * model.slope / model.intercept,
+            rate_percent_per_s=100 * model.rate,
             onset_s=self.onset,
             calibration_time_s=self.calibration_time,
             fit_r_squared=model.r_squared,
+            model_id=self.previous_track_id,
+            model_revision=self.tracker.revision,
+            model_updated_s=self.tracker.updated_s,
+            candidate_count=len(self.tracker.tracks),
         )
-        predicted_inverse = model.intercept + model.slope * (center_time - self.onset)
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
             reason = "Insufficient signal above the learned background; prediction withheld." if self.background_power is not None else "No reliable current audio; prediction withheld."
             return Estimate(end_time, "Uncertain", **metadata, reason=reason)
-        if predicted_inverse <= 0:
-            return Estimate(end_time, "Uncertain", **metadata, reason="Initial model extrapolation is exhausted.")
-        distance = np.abs(peaks.frequencies * predicted_inverse - 1)
-        matching = np.flatnonzero(distance <= c.match_tolerance)
-        if not len(matching):
+        if not self.tracker.ready:
             self.pitch_history.clear()
-            return Estimate(end_time, "Uncertain", **metadata, reason="Current pitch disagrees with the initial model.")
-        # Prefer continuity with the fixed initial model over the loudest peak.
-        index = matching[np.argmin(distance[matching])]
-        pitch = float(peaks.frequencies[index])
+            return Estimate(end_time, "Recalibrating", **metadata,
+                            reason="Waiting for a replacement model to be confirmed by new audio.")
+        observation = self.tracker.observe(peaks, self.onset)
+        if observation is None:
+            self.pitch_history.clear()
+            return Estimate(end_time, "Uncertain", **metadata,
+                            reason="Current peaks do not support the selected model or its odd harmonics.")
+        pitch, observed_peak, harmonic = observation
         self.pitch_history.append(1 / pitch)
         inverse = float(np.median(self.pitch_history))
-        percent = -100 * model.slope * (end_time - self.onset) / model.intercept
+        percent = 100 * model.rate * (end_time - self.onset)
         acoustic = 100 * (1 - inverse / model.intercept)
         if not 0 <= percent <= 100 or not -5 <= acoustic <= 105:
             return Estimate(end_time, "Uncertain", pitch_hz=pitch, **metadata, reason="Estimate is outside the physical range.")
         return Estimate(
             end_time, "Tracking", estimated_percent=float(percent),
-            acoustic_percent=float(acoustic), pitch_hz=pitch, **metadata,
-            reason="Approximate empty-start fill; open-end correction neglected.",
+            acoustic_percent=float(acoustic), pitch_hz=pitch,
+            observed_peak_hz=observed_peak, harmonic=harmonic, **metadata,
+            reason="Approximate empty-start fill from the currently validated model; open-end correction neglected.",
         )
 
     def _remember(self, peaks: PitchFrame) -> None:
@@ -419,6 +346,7 @@ def main(argv: list[str] | None = None) -> None:
             emit(f"Required excess: {estimator.config.background_margin_db:g} dB above background; residual signal floor {estimator.config.tracking_dbfs:g} dBFS.")
         else:
             emit(f"Activity gates: onset/calibration {estimator.config.activity_dbfs:g} dBFS; tracking {estimator.config.tracking_dbfs:g} dBFS.")
+        emit("Competing models are validated on new audio; rate corrections affect subsequent rows only.")
         next_report = 0.0
         clock_start = time.monotonic()
         read_samples = 0
@@ -433,7 +361,7 @@ def main(argv: list[str] | None = None) -> None:
                 calibrated_now = result.calibration_time_s is not None and not calibration_reported
                 if calibrated_now:
                     calibration_reported = True
-                    emit(f"Calibration available at {result.time_s:.3f} s; inferred onset {result.onset_s:.3f} s; initial rate {result.rate_percent_per_s:.2f} pp/s; fit R^2={result.fit_r_squared:.3f}.")
+                    emit(f"Calibration available at {result.time_s:.3f} s; inferred onset {result.onset_s:.3f} s; current rate {result.rate_percent_per_s:.2f} pp/s; fit R^2={result.fit_r_squared:.3f}.")
                 if result.time_s >= next_report or calibrated_now:
                     emit(format_estimate(result))
                     if result.time_s >= next_report:
