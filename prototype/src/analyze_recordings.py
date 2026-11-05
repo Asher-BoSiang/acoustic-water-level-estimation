@@ -32,9 +32,11 @@ def run():
         summary = dict(file=path.name, duration_s=duration, onset_s=estimator.onset,
                        onset_detected_s=estimator.onset_detected,
                        confirmed_s=estimator.calibration_time,
-                       tracking_fraction_after_onset=len(valid)/len(after) if after else 0,
+                       tracking_fraction_after_onset=sum(r.status == "Tracking" for r in after)/len(after) if after else 0,
+                       output_fraction_after_onset=len(valid)/len(after) if after else 0,
+                       predicted_fraction_after_onset=sum(r.status == "Predicted" for r in after)/len(after) if after else 0,
                        median_rate_pps=float(np.median([r.rate_percent_per_s for r in valid])) if valid else None,
-                       last_tracking_s=valid[-1].time_s if valid else None,
+                       last_output_s=valid[-1].time_s if valid else None,
                        last_approximate_percent=valid[-1].estimated_percent if valid else None,
                        statuses=dict(Counter(r.status for r in rows)))
         summaries.append(summary)

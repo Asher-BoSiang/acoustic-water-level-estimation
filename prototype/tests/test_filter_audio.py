@@ -8,7 +8,7 @@ from water_level import Config
 
 
 def filtered(samples):
-    processor = PredictedBandFilter(SAMPLE_RATE, Config(background_s=0))
+    processor = PredictedBandFilter(SAMPLE_RATE, Config(stable_rate=False, background_s=0))
     return np.concatenate([processor.process(samples[i:i + 512])
                            for i in range(0, len(samples), 512)])
 

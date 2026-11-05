@@ -304,3 +304,55 @@ under `prototype/output/`. Tracking fraction counts available estimates among
 all frames from the inferred onset through file end, including calibration and
 any trailing silence. It is availability, not percentage accuracy. No recording
 end is treated as full, and no fixed 10-percentage-point rate is supplied.
+
+## Per-harmonic trajectory consistency
+
+Each candidate now fits separate inverse-frequency tracks for observed peaks
+interpreted as the fundamental, third harmonic, and fifth harmonic. Frequencies
+are divided by their harmonic order before fitting. Association uses a 10%
+frequency neighborhood around the candidate; this is candidate-conditioned
+evidence, not independent identification of the true fundamental.
+
+Each branch needs at least 12 observations spanning 0.6 seconds and at least
+3% predicted inverse-frequency change before its slope is considered informative.
+A branch is incoherent if its relative fit residual exceeds 4.5%; a nonpositive
+rate or more than 30% relative disagreement with the candidate is a conflict.
+Individually consistent branches must also agree with each other's normalized
+rates within a factor of 1.30. These are consistency tolerances, not a target
+pouring rate. No 10 pp/s target, final level, or recording duration is used.
+
+Harmonic checks are diagnostic only by default (`harmonic_consistency = False`);
+contradictory branches no longer block candidate confirmation. Missing branches remain `insufficient`; single-branch evidence
+can still produce an approximate estimate after the existing prospective checks.
+All checks use only the current trailing history and affect future emissions.
+A coherent but incorrect resonance family can still pass these checks.
+
+CSV fields `harmonic_check`, `harmonic_details`, and `harmonic_model_id` expose
+joint status, per-order status/sample count/span/rate/residual, and the candidate
+being checked. Per-branch rates are fractions per second. During model switching,
+this candidate ID may differ from `model_id`, which describes the last accepted
+water-level model. No uncertainty percentage or measured accuracy is implied.
+
+## Stable-rate inference
+
+The default output now uses rate consensus (`Config.stable_rate = True`).
+Over the last 2.5 seconds, at least four distinct acoustically supported model
+updates spanning 0.75 seconds must agree: at least 70% lie within 15% of the
+median. Outlying current rates cannot refresh the consensus. Accepted rates
+are smoothed with a gain of 0.2. Sustained new evidence can eventually replace
+an earlier consensus; no preferred rate or final fill level is supplied.
+
+The first consensus initializes approximate fill from elapsed pouring time.
+Later changes integrate forward, rather than rescaling the full elapsed pour.
+This avoids downward jumps but cannot erase an initial water-level bias. Old
+outputs are never rewritten. `Tracking` means current pitch and rate support
+the estimate; `Predicted` means extrapolation without current confirmation.
+Extrapolation expires three seconds after the last accepted rate consensus,
+even if unrelated audio remains. Values outside 0–100% are withheld, not
+clamped to a known endpoint. A real pause may therefore cause up to three
+seconds of overprediction. This remains a constant-flow approximation.
+
+Batch summaries separate `tracking_fraction_after_onset`,
+`predicted_fraction_after_onset`, and `output_fraction_after_onset`; none
+is measured accuracy. `Config.stable_rate = False` exposes the underlying
+acoustic estimator for diagnostics and regression tests.

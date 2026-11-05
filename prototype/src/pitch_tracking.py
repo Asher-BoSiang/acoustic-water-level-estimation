@@ -184,6 +184,65 @@ def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
     return selected
 
 
+@dataclass(frozen=True)
+class HarmonicEvidence:
+    harmonic: int
+    status: str
+    count: int
+    span_s: float
+    rate: float | None = None
+    relative_error: float | None = None
+
+
+def check_harmonic_tracks(model: Model, frames: list[PitchFrame], onset: float,
+                          config: Config) -> tuple[HarmonicEvidence, ...]:
+    """Fit each harmonic separately; never splice different orders into one fit.
+
+    Associations are conditional on a candidate resonance, not independent proof
+    of a fundamental. Missing or short branches are unknown, not contradictions.
+    """
+    if not frames:
+        return ()
+    times, frequencies, strengths = observations(frames, onset)
+    inverse = model.intercept + model.slope * times
+    evidence = []
+    for harmonic in (1, 3, 5):
+        error = np.abs(frequencies * inverse[:, None] / harmonic - 1)
+        # A wider diagnostic gate exposes disagreement hidden by the emission gate.
+        weights = np.where((error <= config.association_tolerance) & (inverse[:, None] > 0),
+                           strengths * (1 - (error / config.association_tolerance) ** 2), 0)
+        indices = weights.argmax(axis=1)
+        selected_weights = weights[np.arange(len(times)), indices]
+        valid = selected_weights > 0
+        x = times[valid]
+        span = float(x[-1] - x[0]) if len(x) else 0.0
+        if len(x) < 12 or span < 0.6:
+            evidence.append(HarmonicEvidence(harmonic, "insufficient", len(x), span))
+            continue
+        y = harmonic / frequencies[np.arange(len(times)), indices][valid]
+        b, a = np.polyfit(x, y, 1, w=np.sqrt(selected_weights[valid]))
+        predicted = a + b * x
+        residual = float(np.sqrt(np.mean(((y - predicted) / y) ** 2)))
+        rate = float(-b / a) if a > 0 else None
+        # A branch must show enough predicted change to distinguish slopes.
+        # This threshold is relative pitch change, not a target pouring rate.
+        change = abs(model.slope) * span / float(np.median(y))
+        if change < 0.03:
+            status = "insufficient"
+        elif residual > config.maximum_relative_error:
+            status = "incoherent"
+        elif rate is None or rate <= 0 or abs(rate / model.rate - 1) > 0.30:
+            status = "conflict"
+        else:
+            status = "consistent"
+        evidence.append(HarmonicEvidence(harmonic, status, len(x), span, rate, residual))
+    # Compare independently fitted normalized rates as well as each to the model.
+    reliable = [e for e in evidence if e.status == "consistent"]
+    if len(reliable) > 1 and max(e.rate for e in reliable) / min(e.rate for e in reliable) > 1.30:
+        evidence = [replace(e, status="conflict") if e in reliable else e for e in evidence]
+    return tuple(evidence)
+
+
 @dataclass
 class Hypothesis:
     identifier: int
@@ -191,6 +250,7 @@ class Hypothesis:
     last_fit: float
     validated_s: float = 0.0
     evidence: float = 0.0
+    harmonics: tuple[HarmonicEvidence, ...] = ()
 
 
 class MultiTrackTracker:
@@ -253,7 +313,11 @@ class MultiTrackTracker:
         self.tracks = [track for track in self.tracks if now - track.last_fit <= c.stale_model_s]
         self.tracks.sort(key=lambda track: track.model.score + track.evidence, reverse=True)
         self.tracks = self.tracks[:c.max_hypotheses]
-        confirmed = [track for track in self.tracks if track.validated_s >= c.confirmation_s]
+        for track in self.tracks:
+            track.harmonics = check_harmonic_tracks(track.model, frames, onset, c)
+        confirmed = [track for track in self.tracks if track.validated_s >= c.confirmation_s
+                     and not (c.harmonic_consistency and any(
+                         e.status in {"conflict", "incoherent"} for e in track.harmonics))]
         old_id = self.active_id
         active = self.active
         if not confirmed:

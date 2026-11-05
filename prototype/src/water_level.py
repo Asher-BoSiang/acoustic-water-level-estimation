@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 from collections import deque
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -17,6 +18,8 @@ import numpy as np
 from scipy.signal import find_peaks
 from scipy.ndimage import median_filter
 import soundfile as sf
+
+from stable_rate import StableRate
 
 from pitch_tracking import Model, MultiTrackTracker, PitchFrame
 
@@ -42,6 +45,10 @@ class Config:
     minimum_r_squared: float = 0.65
     maximum_relative_error: float = 0.045
     maximum_rate: float = 0.6
+    stable_rate: bool = True
+    stable_window_s: float = 2.5
+    prediction_hold_s: float = 3.0
+    harmonic_consistency: bool = False
     max_hypotheses: int = 4
     confirmation_s: float = 0.5
     association_tolerance: float = 0.10
@@ -71,6 +78,9 @@ class Estimate:
     candidate_count: int = 0
     onset_detected_s: float | None = None
     onset_confirmed_s: float | None = None
+    harmonic_check: str = "unavailable"
+    harmonic_details: str = "[]"
+    harmonic_model_id: int | None = None
 
 
 class OnlineWaterLevelEstimator:
@@ -106,6 +116,7 @@ class OnlineWaterLevelEstimator:
         self.background_end = c.background_seed_s if c.auto_onset else c.background_s
         self.onset_detected = None
         self.last_active = None
+        self.rate_filter = StableRate(c.stable_window_s, c.prediction_hold_s)
         self.sample_rate = sample_rate
         self.window = np.hanning(c.frame_size)
         self.frequencies = np.fft.rfftfreq(c.frame_size, 1 / sample_rate)
@@ -138,7 +149,8 @@ class OnlineWaterLevelEstimator:
         while len(self.buffer) >= c.frame_size:
             frame = self.buffer[:c.frame_size]
             end_time = (self.processed_samples + c.frame_size) / self.sample_rate
-            estimates.append(self._analyze(frame, end_time))
+            row = self._analyze(frame, end_time)
+            estimates.append(self.rate_filter.process(row) if c.stable_rate else row)
             self.buffer = self.buffer[c.hop_size:]
             self.processed_samples += c.hop_size
         return estimates
@@ -252,9 +264,21 @@ class OnlineWaterLevelEstimator:
                 self.previous_track_id = track.identifier
             if self.calibration_time is None:
                 self.calibration_time = end_time
+        diagnostic_track = track or (self.tracker.tracks[0] if self.tracker.tracks else None)
+        evidence = diagnostic_track.harmonics if diagnostic_track is not None else ()
+        statuses = [e.status for e in evidence]
+        check = ("conflict" if any(s in {"conflict", "incoherent"} for s in statuses)
+                 else "multi_harmonic" if statuses.count("consistent") >= 2
+                 else "single_harmonic" if "consistent" in statuses else "insufficient")
+        harmonic_metadata = dict(
+            harmonic_check=check,
+            harmonic_model_id=diagnostic_track.identifier if diagnostic_track is not None else None,
+            harmonic_details=json.dumps([asdict(e) for e in evidence]),
+        )
         if self.model is None:
             return Estimate(end_time, "Calibrating", onset_s=self.onset,
                             candidate_count=len(self.tracker.tracks), onset_detected_s=self.onset_detected,
+                            **harmonic_metadata,
                             reason="Comparing resonance candidates and validating them on new audio.")
 
         model = self.model
@@ -269,6 +293,7 @@ class OnlineWaterLevelEstimator:
             candidate_count=len(self.tracker.tracks),
             onset_detected_s=self.onset_detected,
             onset_confirmed_s=self.calibration_time,
+            **harmonic_metadata,
         )
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
@@ -277,7 +302,8 @@ class OnlineWaterLevelEstimator:
         if not self.tracker.ready:
             self.pitch_history.clear()
             return Estimate(end_time, "Recalibrating", **metadata,
-                            reason="Waiting for a replacement model to be confirmed by new audio.")
+                            reason=("Harmonic trajectories disagree; prediction withheld." if check == "conflict"
+                                    else "Waiting for a replacement model to be confirmed by new audio."))
         observation = self.tracker.observe(peaks, self.onset)
         if observation is None:
             self.pitch_history.clear()
