@@ -9,6 +9,7 @@ import numpy as np
 import soundfile as sf
 
 from run_prototype import AUDIO_DIRECTORY, OUTPUT_DIRECTORY
+from plot_estimates import save_plot
 from water_level import Config, OnlineWaterLevelEstimator, format_estimate
 
 
@@ -27,6 +28,8 @@ def run():
             writer = csv.DictWriter(file, fieldnames=list(asdict(rows[0])))
             writer.writeheader()
             writer.writerows(asdict(row) for row in rows)
+        save_plot(OUTPUT_DIRECTORY / f"{path.stem}_frames.csv",
+                  OUTPUT_DIRECTORY / f"{path.stem}_estimates.png")
         valid = [r for r in rows if r.estimated_percent is not None]
         after = [r for r in rows if estimator.onset is not None and r.time_s >= estimator.onset]
         summary = dict(file=path.name, duration_s=duration, onset_s=estimator.onset,

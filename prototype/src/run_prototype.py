@@ -42,6 +42,9 @@ def run() -> None:
     if REALTIME:
         arguments.append("--realtime")
     main(arguments)
+    from plot_estimates import save_plot
+    save_plot(OUTPUT_DIRECTORY / f"{output_stem}_frames.csv",
+              OUTPUT_DIRECTORY / f"{output_stem}_estimates.png")
 
 
 if __name__ == "__main__":

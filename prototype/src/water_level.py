@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import argparse
 import csv
-import json
 from collections import deque
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 import time
 
@@ -48,7 +47,6 @@ class Config:
     stable_rate: bool = True
     stable_window_s: float = 8.0
     prediction_hold_s: float = 3.0
-    harmonic_consistency: bool = False
     max_hypotheses: int = 4
     confirmation_s: float = 0.5
     association_tolerance: float = 0.10
@@ -78,9 +76,7 @@ class Estimate:
     candidate_count: int = 0
     onset_detected_s: float | None = None
     onset_confirmed_s: float | None = None
-    harmonic_check: str = "unavailable"
-    harmonic_details: str = "[]"
-    harmonic_model_id: int | None = None
+    pool_input_rate_percent_per_s: float | None = None
     rate_pool_groups: int = 0
 
 
@@ -159,8 +155,7 @@ class OnlineWaterLevelEstimator:
                 band = (self.frequencies >= c.min_frequency) & (self.frequencies <= c.max_frequency)
                 power = np.maximum(self.spectrum[band] ** 2, 1e-24) if self.spectrum is not None else np.ones(1)
                 flatness = np.exp(np.mean(np.log(power))) / np.mean(power)
-                # Broadband noise can accidentally fit short peak trajectories.
-                # Admit pool evidence only when the raw spectrum has structure.
+                # Reject flat noise spectra before adding rates.
                 if recent and flatness < 0.6:
                     data = observations(recent, self.onset)
                     for track in self.tracker.tracks:
@@ -171,7 +166,14 @@ class OnlineWaterLevelEstimator:
                         if np.mean(scores > 0) >= 0.5:
                             quality = track.model.coverage * max(0, track.model.r_squared) * min(1, float(scores.mean()))
                             candidates.append((100*track.model.rate, quality, track.identifier))
-            estimates.append(self.rate_filter.process(row, candidates) if c.stable_rate else row)
+            result = self.rate_filter.process(row, candidates) if c.stable_rate else row
+            if candidates:
+                # Show one input line without changing the candidates in the pool.
+                ordered = sorted(candidates, key=lambda candidate: candidate[0])
+                weights = np.cumsum([candidate[1] for candidate in ordered])
+                middle = np.searchsorted(weights, weights[-1] / 2)
+                result = replace(result, pool_input_rate_percent_per_s=ordered[middle][0])
+            estimates.append(result)
             self.buffer = self.buffer[c.hop_size:]
             self.processed_samples += c.hop_size
         return estimates
@@ -222,8 +224,7 @@ class OnlineWaterLevelEstimator:
                 return Estimate(end_time, "Background", reason="Learning background only; do not pour yet.")
             # Frames crossing the boundary never enter the noise profile.
             self.background_power = np.quantile(self.background_frames, 0.8, axis=0)
-            # Avoid undersampled low bins in broadband noise without flattening
-            # genuine narrow hum peaks in the learned profile.
+            # Fill background gaps without flattening narrow hum peaks.
             self.background_power = np.maximum(
                 self.background_power, median_filter(self.background_power, size=5, mode="nearest")
             )
@@ -234,14 +235,12 @@ class OnlineWaterLevelEstimator:
         active = 20 * np.log10(max(rms, 1e-12)) >= threshold
         peaks = self._peaks(frame, center_time)
         if self.background_power is not None:
-            # Machinery cannot trigger onset merely by being loud: activity must
-            # contain in-band peaks above its prior spectrum and an absolute floor.
+            # Require peaks and energy above the learned background.
             active = self.excess_dbfs >= c.tracking_dbfs and len(peaks.frequencies) > 0
         if c.auto_onset and self.model is None:
             if active:
                 self.last_active = end_time
-            # Discard interrupted, unconfirmed events instead of anchoring a
-            # later pour to an earlier click or handling noise.
+            # Forget brief events that never became a confirmed pour.
             if self.onset is not None and self.last_active is not None and end_time - self.last_active > 0.6:
                 self.onset = self.onset_detected = None
                 self.activity_start = self.activity_since = None
@@ -271,8 +270,7 @@ class OnlineWaterLevelEstimator:
                 reason = "Waiting for sustained audio above the learned background." if self.background_power is not None else "Waiting for sustained audio."
                 return Estimate(end_time, "Waiting", reason=reason)
 
-        # Keep searching all recent spectral candidates, including when the
-        # accepted model rejects a frame. Never train only on its accepted peaks.
+        # Keep alternative peaks so a wrong model can be replaced.
         self._remember(peaks if active else PitchFrame(center_time, np.empty(0), np.empty(0)))
         if end_time - self.onset >= c.calibration_s and end_time - self.last_fit_time >= c.fit_interval_s:
             self.last_fit_time = end_time
@@ -285,21 +283,9 @@ class OnlineWaterLevelEstimator:
                 self.previous_track_id = track.identifier
             if self.calibration_time is None:
                 self.calibration_time = end_time
-        diagnostic_track = track or (self.tracker.tracks[0] if self.tracker.tracks else None)
-        evidence = diagnostic_track.harmonics if diagnostic_track is not None else ()
-        statuses = [e.status for e in evidence]
-        check = ("conflict" if any(s in {"conflict", "incoherent"} for s in statuses)
-                 else "multi_harmonic" if statuses.count("consistent") >= 2
-                 else "single_harmonic" if "consistent" in statuses else "insufficient")
-        harmonic_metadata = dict(
-            harmonic_check=check,
-            harmonic_model_id=diagnostic_track.identifier if diagnostic_track is not None else None,
-            harmonic_details=json.dumps([asdict(e) for e in evidence]),
-        )
         if self.model is None:
             return Estimate(end_time, "Calibrating", onset_s=self.onset,
                             candidate_count=len(self.tracker.tracks), onset_detected_s=self.onset_detected,
-                            **harmonic_metadata,
                             reason="Comparing resonance candidates and validating them on new audio.")
 
         model = self.model
@@ -314,7 +300,6 @@ class OnlineWaterLevelEstimator:
             candidate_count=len(self.tracker.tracks),
             onset_detected_s=self.onset_detected,
             onset_confirmed_s=self.calibration_time,
-            **harmonic_metadata,
         )
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
@@ -323,8 +308,7 @@ class OnlineWaterLevelEstimator:
         if not self.tracker.ready:
             self.pitch_history.clear()
             return Estimate(end_time, "Recalibrating", **metadata,
-                            reason=("Harmonic trajectories disagree; prediction withheld." if check == "conflict"
-                                    else "Waiting for a replacement model to be confirmed by new audio."))
+                            reason="Waiting for a replacement model to be confirmed by new audio.")
         observation = self.tracker.observe(peaks, self.onset)
         if observation is None:
             self.pitch_history.clear()

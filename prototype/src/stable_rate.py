@@ -82,8 +82,7 @@ class StableRate:
                 return replace(row, status="Calibrating", estimated_percent=None,
                                reason="Waiting for time-supported rate clusters.")
             return row
-        # Recompute only the present estimate from the currently accepted rate.
-        # Earlier percentages never enter this calculation or get rewritten.
+        # Recompute the current level; never accumulate old percentages.
         self.percent = self.rate * (now - row.onset_s)
         metadata = dict(rate_percent_per_s=self.rate, rate_pool_groups=self.group_count)
         if now-self.last_support > self.hold_s or not 0 <= self.percent <= 100:
