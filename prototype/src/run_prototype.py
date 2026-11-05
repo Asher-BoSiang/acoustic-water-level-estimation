@@ -7,7 +7,7 @@ from water_level import main
 
 # Change only AUDIO_FILENAME when testing another file in the same folder.
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
-AUDIO_FILENAME = "watersound5.wav"
+AUDIO_FILENAME = "watersound9.wav"
 
 # True paces input at audio speed. False runs the same causal algorithm faster.
 # This runner analyzes audio; it does not play sound or video.
@@ -18,7 +18,7 @@ PRINT_INTERVAL_SECONDS = 0.5
 AUTO_ONSET = True
 # Used only when AUTO_ONSET is False.
 BACKGROUND_SECONDS = 1.0
-BACKGROUND_MARGIN_DB = 6.0
+BACKGROUND_MARGIN_DB = 3.0
 # Minimum residual signal level after background suppression.
 # Without background learning, this is the post-calibration activity gate.
 TRACKING_THRESHOLD_DBFS = -60.0

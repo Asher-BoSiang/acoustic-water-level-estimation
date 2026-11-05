@@ -21,7 +21,7 @@ import soundfile as sf
 
 from stable_rate import StableRate
 
-from pitch_tracking import Model, MultiTrackTracker, PitchFrame
+from pitch_tracking import Model, MultiTrackTracker, PitchFrame, observations, support
 
 
 @dataclass(frozen=True)
@@ -35,7 +35,7 @@ class Config:
     auto_onset: bool = False
     background_seed_s: float = 0.3
     background_s: float = 1.0
-    background_margin_db: float = 6.0
+    background_margin_db: float = 3.0
     onset_hold_s: float = 0.15
     calibration_s: float = 1.5
     history_s: float = 2.5
@@ -46,7 +46,7 @@ class Config:
     maximum_relative_error: float = 0.045
     maximum_rate: float = 0.6
     stable_rate: bool = True
-    stable_window_s: float = 2.5
+    stable_window_s: float = 8.0
     prediction_hold_s: float = 3.0
     harmonic_consistency: bool = False
     max_hypotheses: int = 4
@@ -81,6 +81,7 @@ class Estimate:
     harmonic_check: str = "unavailable"
     harmonic_details: str = "[]"
     harmonic_model_id: int | None = None
+    rate_pool_groups: int = 0
 
 
 class OnlineWaterLevelEstimator:
@@ -116,6 +117,7 @@ class OnlineWaterLevelEstimator:
         self.background_end = c.background_seed_s if c.auto_onset else c.background_s
         self.onset_detected = None
         self.last_active = None
+        self.pool_fit_time = -np.inf
         self.rate_filter = StableRate(c.stable_window_s, c.prediction_hold_s)
         self.sample_rate = sample_rate
         self.window = np.hanning(c.frame_size)
@@ -150,7 +152,26 @@ class OnlineWaterLevelEstimator:
             frame = self.buffer[:c.frame_size]
             end_time = (self.processed_samples + c.frame_size) / self.sample_rate
             row = self._analyze(frame, end_time)
-            estimates.append(self.rate_filter.process(row) if c.stable_rate else row)
+            candidates = []
+            if self.onset is not None and self.last_fit_time > self.pool_fit_time:
+                self.pool_fit_time = self.last_fit_time
+                recent = [f for f in self.history if f.time_s >= end_time - 0.3]
+                band = (self.frequencies >= c.min_frequency) & (self.frequencies <= c.max_frequency)
+                power = np.maximum(self.spectrum[band] ** 2, 1e-24) if self.spectrum is not None else np.ones(1)
+                flatness = np.exp(np.mean(np.log(power))) / np.mean(power)
+                # Broadband noise can accidentally fit short peak trajectories.
+                # Admit pool evidence only when the raw spectrum has structure.
+                if recent and flatness < 0.6:
+                    data = observations(recent, self.onset)
+                    for track in self.tracker.tracks:
+                        if track.validated_s < c.confirmation_s or end_time-track.last_fit > c.fit_interval_s:
+                            continue
+                        scores, _, _, _ = support(track.model.intercept, track.model.slope,
+                                                  *data, c.match_tolerance)
+                        if np.mean(scores > 0) >= 0.5:
+                            quality = track.model.coverage * max(0, track.model.r_squared) * min(1, float(scores.mean()))
+                            candidates.append((100*track.model.rate, quality, track.identifier))
+            estimates.append(self.rate_filter.process(row, candidates) if c.stable_rate else row)
             self.buffer = self.buffer[c.hop_size:]
             self.processed_samples += c.hop_size
         return estimates
@@ -350,7 +371,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--background-seconds", type=float, default=Config().background_s,
                         help="Initial background-only duration (default: 1.0); use 0 to disable learning.")
     parser.add_argument("--background-margin-db", type=float, default=Config().background_margin_db,
-                        help="Required spectral power margin above background (default: 6 dB).")
+                        help="Required spectral power margin above background (default: 3 dB).")
     parser.add_argument("--auto-onset", action="store_true", help="Learn a short background seed, then automatically detect pouring onset.")
     args = parser.parse_args(argv)
     if not np.isfinite(args.interval) or args.interval <= 0:

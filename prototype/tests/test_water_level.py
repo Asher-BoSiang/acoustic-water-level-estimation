@@ -244,7 +244,7 @@ def test_background_only_does_not_start_pouring(mode):
         samples = np.random.default_rng(37).normal(0, 0.02, 5 * SAMPLE_RATE)
     else:
         samples = np.zeros(5 * SAMPLE_RATE)
-    estimator, rows = process_blocks(samples, config=Config(stable_rate=False, ))
+    estimator, rows = process_blocks(samples, config=Config(stable_rate=False, background_margin_db=6))
     assert all(r.status == "Background" for r in rows if r.time_s <= 1)
     assert all(r.status == "Waiting" for r in rows if r.time_s > 1)
     assert estimator.onset is None

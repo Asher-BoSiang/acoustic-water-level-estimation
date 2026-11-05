@@ -71,3 +71,33 @@ def test_integrated_pipeline_is_prefix_causal():
     assert prefix == full[:len(prefix)] == changed[:len(prefix)]
     valid = [r for r in prefix if r.estimated_percent is not None]
     assert valid and all(abs(r.rate_percent_per_s-7)<.6 for r in valid)
+
+
+def test_duplicate_candidates_cannot_outvote_independent_time_support():
+    a, b = StableRate(), StableRate()
+    for i in range(8):
+        t = 1+i*.25
+        ra = a.process(row(t, 7, i), [(7, 1, 1), (20, .1, 2)])
+        rb = b.process(row(t, 7, i), [(7, 1, 1)] + [(20, .1, j) for j in range(100)])
+        assert ra == rb
+    assert ra.rate_percent_per_s == pytest.approx(7)
+
+
+def test_wrong_early_level_can_be_corrected_without_rewriting_outputs():
+    f = StableRate()
+    early = []
+    last = None
+    for i in range(52):
+        last = f.process(row(1+i*.25, 12 if i<8 else 5, i))
+        if i<8:
+            early.append(last)
+    assert early[-1].rate_percent_per_s == pytest.approx(12)
+    assert last.rate_percent_per_s == pytest.approx(5, abs=.2)
+    assert last.estimated_percent == pytest.approx(5*last.time_s, abs=3)
+    assert early[-1].estimated_percent == pytest.approx(12*early[-1].time_s)
+
+
+def test_lower_background_margin_does_not_emit_fill_for_noise():
+    signal = np.random.default_rng(37).normal(0, .02, 5*16000)
+    _, rows = process_blocks(signal, config=Config(auto_onset=True, background_margin_db=3))
+    assert all(r.estimated_percent is None for r in rows)

@@ -28,7 +28,7 @@ AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
 AUDIO_FILENAME = "watersound2.wav"
 AUTO_ONSET = True
 BACKGROUND_SECONDS = 1.0
-BACKGROUND_MARGIN_DB = 6.0
+BACKGROUND_MARGIN_DB = 3.0
 ```
 
 Put test WAV files in `prototype/audio/` and change only `AUDIO_FILENAME` to test
@@ -64,8 +64,8 @@ no pouring. Change it to match a known background-only prefix; set it to `0.0`
 to disable learning when a recording starts pouring immediately. The program
 does not automatically verify that the selected interval contains no pouring.
 
-`BACKGROUND_MARGIN_DB = 6.0` requires candidate spectral power to exceed the
-learned background by 6 dB (about four times its power). Larger values reject
+`BACKGROUND_MARGIN_DB = 3.0` requires candidate spectral power to exceed the
+learned background by 3 dB (about twice its power). Larger values reject
 more background but can also lose weak pouring sounds. With learning enabled,
 `TRACKING_THRESHOLD_DBFS = -60.0` is an additional floor on the remaining
 in-band signal, used for onset, calibration, and tracking. Loud background alone
@@ -73,7 +73,7 @@ cannot satisfy these checks. The frozen background profile is not updated from
 later pouring audio; changed machinery noise can still cause failures.
 
 The command-line settings are `--background-seconds 1`,
-`--background-margin-db 6`, and `--tracking-dbfs -60`. With
+`--background-margin-db 3`, and `--tracking-dbfs -60`. With
 `--background-seconds 0`, the original amplitude-only behavior is available:
 onset/calibration use -45 dBFS and tracking uses the configured level. Add
 `--tracking-dbfs -45` to reproduce the earlier strict gate. Active settings are
@@ -333,26 +333,37 @@ being checked. Per-branch rates are fractions per second. During model switching
 this candidate ID may differ from `model_id`, which describes the last accepted
 water-level model. No uncertainty percentage or measured accuracy is implied.
 
-## Stable-rate inference
+## Weighted rate-pool inference
 
-The default output now uses rate consensus (`Config.stable_rate = True`).
-Over the last 2.5 seconds, at least four distinct acoustically supported model
-updates spanning 0.75 seconds must agree: at least 70% lie within 15% of the
-median. Outlying current rates cannot refresh the consensus. Accepted rates
-are smoothed with a gain of 0.2. Sustained new evidence can eventually replace
-an earlier consensus; no preferred rate or final fill level is supplied.
+The output uses multiple quality-weighted rate clusters over the last eight
+seconds. New observations come from prospectively validated acoustic candidates,
+including candidates other than the currently selected pitch model. Candidates
+must have current spectral support; broad, flat spectra (power spectral flatness
+at least 0.6) do not contribute pool evidence. This noise check is heuristic,
+not a trained classifier. Background margin defaults to 3 dB; the residual
+energy floor remains -60 dBFS. Pure noise can trigger an onset candidate without
+necessarily producing a water-level estimate.
 
-The first consensus initializes approximate fill from elapsed pouring time.
-Later changes integrate forward, rather than rescaling the full elapsed pour.
-This avoids downward jumps but cannot erase an initial water-level bias. Old
-outputs are never rewritten. `Tracking` means current pitch and rate support
-the estimate; `Predicted` means extrapolation without current confirmation.
-Extrapolation expires three seconds after the last accepted rate consensus,
-even if unrelated audio remains. Values outside 0–100% are withheld, not
-clamped to a known endpoint. A real pause may therefore cause up to three
-seconds of overprediction. This remains a constant-flow approximation.
+Rates within about 15% form groups. Quality combines spectral support, coverage,
+and fit quality; weights decay exponentially with a three-second time constant.
+Each group gets at most one weighted vote per quarter-second, so correlated
+candidates and harmonic duplicates cannot win by count alone. A group needs at
+least four time bins spanning 0.75 seconds and recent evidence. A challenger
+must persist for one second and exceed a supported current group's score by
+15% before replacing it. No preferred rate or endpoint level is supplied.
 
-Batch summaries separate `tracking_fraction_after_onset`,
-`predicted_fraction_after_onset`, and `output_fraction_after_onset`; none
-is measured accuracy. `Config.stable_rate = False` exposes the underlying
+The selected group updates the output rate with gain 0.2. Fill integrates forward
+and gradually approaches the current model's rate-times-elapsed-time estimate,
+with a two-second correction time constant and bounded correction speed. This
+can correct an early level bias, and can legitimately decrease the current
+approximation. Previously emitted rows are never rewritten. Geometry remains
+the cylindrical approximation; taper correction is not implemented.
+
+`Tracking` denotes agreement with the selected acoustic pitch model; `Predicted`
+includes alternative-candidate consensus and extrapolation. Predictions expire
+three seconds after the last accepted consensus. Out-of-range values are withheld,
+not clamped to a full endpoint. A stable but wrong resonance can still produce
+biased output. The CSV `rate_pool_groups` field counts recently evaluated eligible
+groups. Batch summaries separate tracking, predicted, and total availability;
+none is measured accuracy. `Config.stable_rate = False` exposes the underlying
 acoustic estimator for diagnostics and regression tests.
