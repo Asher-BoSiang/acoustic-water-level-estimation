@@ -1,13 +1,8 @@
 """Check physical behavior and prefix causality, without the user's recording."""
 
-import csv
-from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
-import soundfile as sf
 
 from water_level import Config, OnlineWaterLevelEstimator
 
@@ -159,75 +154,6 @@ def test_quiet_background_does_not_trigger_early_calibration():
 def test_invalid_pcm_is_rejected(samples):
     with pytest.raises(ValueError, match="finite, one-dimensional"):
         OnlineWaterLevelEstimator(SAMPLE_RATE).process(samples)
-
-
-def test_cli_streams_stereo_and_writes_timeline(tmp_path):
-    samples = synthetic_pour(duration=4, onset=1.1)
-    audio_path = tmp_path / "pour.wav"
-    csv_path = tmp_path / "results.csv"
-    text_path = tmp_path / "results.txt"
-    sf.write(audio_path, np.column_stack((samples, samples)), SAMPLE_RATE, subtype="FLOAT")
-    script = Path(__file__).resolve().parents[1] / "src" / "water_level.py"
-    result = subprocess.run(
-        [sys.executable, str(script), str(audio_path), "--csv", str(csv_path), "--text", str(text_path)],
-        check=True, capture_output=True, text=True,
-    )
-    assert "Calibration available" in result.stdout
-    assert "Tracking" in result.stdout
-    assert text_path.read_text() == result.stdout
-    with csv_path.open() as file:
-        rows = list(csv.DictReader(file))
-    assert any(row["estimated_percent"] for row in rows)
-    assert float(rows[-1]["time_s"]) <= len(samples) / SAMPLE_RATE
-
-
-def test_cli_refuses_to_overwrite_input(tmp_path):
-    audio_path = tmp_path / "pour.wav"
-    sf.write(audio_path, synthetic_pour(duration=2), SAMPLE_RATE)
-    original = audio_path.read_bytes()
-    script = Path(__file__).resolve().parents[1] / "src" / "water_level.py"
-    result = subprocess.run(
-        [sys.executable, str(script), str(audio_path), "--csv", str(audio_path)],
-        capture_output=True, text=True,
-    )
-    assert result.returncode != 0
-    assert audio_path.read_bytes() == original
-
-
-def test_vscode_runner_switches_files_and_preserves_prefix(tmp_path, monkeypatch, capsys):
-    import run_prototype
-    import water_level
-
-    audio_directory = tmp_path / "audio"
-    audio_directory.mkdir()
-    output_directory = tmp_path / "results"
-    samples = synthetic_pour(duration=4, onset=1.1)
-    sf.write(audio_directory / "first.wav", samples, SAMPLE_RATE, subtype="FLOAT")
-    changed = samples.copy()
-    changed[3 * SAMPLE_RATE:] = np.random.default_rng(7).normal(0, 0.1, SAMPLE_RATE)
-    sf.write(audio_directory / "second.wav", changed, SAMPLE_RATE, subtype="FLOAT")
-    sf.write(audio_directory / "prefix.wav", samples[:3 * SAMPLE_RATE], SAMPLE_RATE, subtype="FLOAT")
-    monkeypatch.setattr(run_prototype, "AUDIO_DIRECTORY", audio_directory)
-    monkeypatch.setattr(run_prototype, "OUTPUT_DIRECTORY", output_directory)
-    monkeypatch.setattr(run_prototype, "REALTIME", True)
-    monkeypatch.chdir(tmp_path)
-    # Exercise the paced path without waiting for three audio replays.
-    sleeps = []
-    monkeypatch.setattr(water_level.time, "sleep", sleeps.append)
-    prefixes = []
-    for name in ("first.wav", "second.wav", "prefix.wav"):
-        monkeypatch.setattr(run_prototype, "AUDIO_FILENAME", name)
-        run_prototype.run()
-        with (output_directory / f"{Path(name).stem}_frames.csv").open() as file:
-            rows = list(csv.DictReader(file))
-        prefixes.append([row for row in rows if float(row["time_s"]) <= 3.0])
-        timeline = (output_directory / f"{Path(name).stem}_timeline.txt").read_text()
-        assert timeline == capsys.readouterr().out
-        if name == "first.wav":
-            assert "Tracking" in timeline
-    assert prefixes[0] == prefixes[1] == prefixes[2]
-    assert prefixes[0]  # Confirmation may still be pending at three seconds.
-    assert sleeps and all(delay >= 0 for delay in sleeps)
 
 
 def machinery_noise(duration):

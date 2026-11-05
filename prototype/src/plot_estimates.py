@@ -1,6 +1,5 @@
-"""Plot water level and rate history from the emitted CSV."""
+"""Plot water level and rate history from the emitted estimates."""
 
-import csv
 from pathlib import Path
 
 import matplotlib
@@ -9,11 +8,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def read_plot_data(csv_path):
-    with Path(csv_path).open(newline="") as file:
-        rows = list(csv.DictReader(file))
+def read_plot_data(rows):
     def column(name):
-        return np.array([float(row[name]) if row.get(name) else np.nan for row in rows])
+        return np.array([getattr(row, name) if getattr(row, name) is not None else np.nan for row in rows], dtype=float)
     times = column("time_s")
     levels = column("estimated_percent")
     rates = column("rate_percent_per_s")
@@ -21,8 +18,8 @@ def read_plot_data(csv_path):
     return times, levels, rates, column("pool_input_rate_percent_per_s")
 
 
-def save_plot(csv_path, output_path):
-    times, levels, rates, inputs = read_plot_data(csv_path)
+def save_plot(rows, output_path):
+    times, levels, rates, inputs = read_plot_data(rows)
     figure, axes = plt.subplots(2, 1, figsize=(11, 7), sharex=True, layout="constrained")
     axes[0].plot(times, levels, color="#167d9a", linewidth=2, label="Estimated fill")
     axes[0].set(ylabel="Approximate fill (%)", ylim=(0, 100), title="Water level")
@@ -48,20 +45,9 @@ def save_plot(csv_path, output_path):
         ax.grid(alpha=.2)
         if len(times):
             ax.set_xlim(0, max(times[-1], .1))
-    figure.suptitle(Path(csv_path).stem.removesuffix("_frames"))
+    figure.suptitle(Path(output_path).stem.removesuffix("_estimates"))
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     figure.savefig(output_path, dpi=160)
     plt.close(figure)
     return output_path
-
-
-def run():
-    from run_prototype import AUDIO_FILENAME, OUTPUT_DIRECTORY
-    name = Path(AUDIO_FILENAME).stem
-    print(save_plot(OUTPUT_DIRECTORY / f"{name}_frames.csv",
-                    OUTPUT_DIRECTORY / f"{name}_estimates.png"))
-
-
-if __name__ == "__main__":
-    run()

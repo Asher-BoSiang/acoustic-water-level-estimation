@@ -1,50 +1,44 @@
-"""Edit the settings below, then use Run Python File in VS Code."""
+"""Change AUDIO_FILENAME, then run this file."""
 
 from pathlib import Path
+import time
+import soundfile as sf
 
-from water_level import main
+from water_level import Config, OnlineWaterLevelEstimator
+from plot_estimates import save_plot
 
-
-# Change only AUDIO_FILENAME when testing another file in the same folder.
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
 AUDIO_FILENAME = "watersound2.wav"
-
-# True paces input at audio speed. False runs the same causal algorithm faster.
-# This runner analyzes audio; it does not play sound or video.
+OUTPUT_DIRECTORY = Path(__file__).resolve().parents[1] / "output"
 REALTIME = True
 PRINT_INTERVAL_SECONDS = 0.5
-# Automatic mode needs only an initial 0.3-second background-only seed.
-# The actual pouring onset is detected later from incoming audio.
 AUTO_ONSET = True
-# Used only when AUTO_ONSET is False.
 BACKGROUND_SECONDS = 1.0
 BACKGROUND_MARGIN_DB = 3.0
-# Minimum residual signal level after background suppression.
-# Without background learning, this is the post-calibration activity gate.
 TRACKING_THRESHOLD_DBFS = -60.0
-OUTPUT_DIRECTORY = Path(__file__).resolve().parents[1] / "output"
 
 
-def run() -> None:
-    audio_path = AUDIO_DIRECTORY / AUDIO_FILENAME
-    output_stem = audio_path.stem
-    arguments = [
-        str(audio_path),
-        "--text", str(OUTPUT_DIRECTORY / f"{output_stem}_timeline.txt"),
-        "--csv", str(OUTPUT_DIRECTORY / f"{output_stem}_frames.csv"),
-        "--interval", str(PRINT_INTERVAL_SECONDS),
-        "--tracking-dbfs", str(TRACKING_THRESHOLD_DBFS),
-        "--background-seconds", str(BACKGROUND_SECONDS),
-        "--background-margin-db", str(BACKGROUND_MARGIN_DB),
-    ]
-    if AUTO_ONSET:
-        arguments.append("--auto-onset")
-    if REALTIME:
-        arguments.append("--realtime")
-    main(arguments)
-    from plot_estimates import save_plot
-    save_plot(OUTPUT_DIRECTORY / f"{output_stem}_frames.csv",
-              OUTPUT_DIRECTORY / f"{output_stem}_estimates.png")
+def run():
+    rows = []
+    with sf.SoundFile(AUDIO_DIRECTORY / AUDIO_FILENAME) as audio:
+        estimator = OnlineWaterLevelEstimator(audio.samplerate, Config(
+            auto_onset=AUTO_ONSET, background_s=BACKGROUND_SECONDS,
+            background_margin_db=BACKGROUND_MARGIN_DB, tracking_dbfs=TRACKING_THRESHOLD_DBFS))
+        started = time.monotonic()
+        received = 0
+        next_print = 0
+        for block in audio.blocks(blocksize=estimator.config.hop_size, always_2d=True):
+            received += len(block)
+            if REALTIME:
+                time.sleep(max(0, started + received/audio.samplerate - time.monotonic()))
+            for row in estimator.process(block.mean(axis=1)):
+                rows.append(row)
+                if row.time_s >= next_print:
+                    level = "--" if row.estimated_percent is None else f"{row.estimated_percent:.1f}%"
+                    print(f"{row.time_s:.3f} s | {row.status} | {level}")
+                    next_print += PRINT_INTERVAL_SECONDS
+    save_plot(rows, OUTPUT_DIRECTORY / f"{Path(AUDIO_FILENAME).stem}_estimates.png")
+    return rows
 
 
 if __name__ == "__main__":

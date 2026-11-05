@@ -1,18 +1,16 @@
 """Causal, quality-weighted rate clusters and direct elapsed-time fill estimates."""
-
 from collections import deque
 from dataclasses import replace
 import numpy as np
 
-
 class StableRate:
+
     def __init__(self, window_s=8.0, hold_s=3.0):
-        self.window_s, self.hold_s = window_s, hold_s
+        (self.window_s, self.hold_s) = (window_s, hold_s)
         self.samples = deque()
         self.revision = None
         self.rate = self.percent = self.last_support = None
         self.pending_rate = self.pending_since = None
-        self.group_count = 0
         self.selected_rate = None
 
     def groups(self, now):
@@ -23,74 +21,63 @@ class StableRate:
             clusters[-1].append(sample)
         result = []
         for cluster in clusters:
-            # Correlated candidates in the same quarter-second get only one vote.
             buckets = {}
-            for t, rate, quality, source in cluster:
-                key = int((t + 1e-8) / 0.25)
-                weight = quality * np.exp(-(now-t)/3.0)
+            for (t, rate, quality, source) in cluster:
+                key = int((t + 1e-08) / 0.25)
+                weight = quality * np.exp(-(now - t) / 3.0)
                 if key not in buckets or weight > buckets[key][2]:
                     buckets[key] = (t, rate, weight)
             values = list(buckets.values())
-            if len(values) < 4 or max(v[0] for v in values)-min(v[0] for v in values) < 0.75:
+            if len(values) < 4 or max((v[0] for v in values)) - min((v[0] for v in values)) < 0.75:
                 continue
-            if now - max(v[0] for v in values) > 0.4:
+            if now - max((v[0] for v in values)) > 0.4:
                 continue
             ordered = sorted(values, key=lambda v: v[1])
             weights = np.array([v[2] for v in ordered])
-            median = ordered[np.searchsorted(np.cumsum(weights), weights.sum()/2)][1]
+            median = ordered[np.searchsorted(np.cumsum(weights), weights.sum() / 2)][1]
             result.append((median, float(weights.sum())))
         return result
 
     def process(self, row, candidates=None):
         now = row.time_s
-        while self.samples and now-self.samples[0][0] > self.window_s:
+        while self.samples and now - self.samples[0][0] > self.window_s:
             self.samples.popleft()
         fresh = candidates is not None and bool(candidates)
         if candidates is None:
-            fresh = row.status == "Tracking" and row.model_revision != self.revision
+            fresh = row.status == 'Tracking' and row.model_revision != self.revision
             candidates = [(row.rate_percent_per_s, 1.0, row.model_id)] if fresh else []
             if fresh:
                 self.revision = row.model_revision
-        for rate, quality, source in candidates:
-            if rate is not None and np.isfinite(rate) and rate > 0 and np.isfinite(quality) and quality > 0:
+        for (rate, quality, source) in candidates:
+            if rate is not None and np.isfinite(rate) and (rate > 0) and np.isfinite(quality) and (quality > 0):
                 self.samples.append((now, float(rate), min(float(quality), 1.0), source))
         groups = self.groups(now) if fresh else []
-        if fresh:
-            self.group_count = len(groups)
         if groups:
             best = max(groups, key=lambda g: g[1])
-            current = min(groups, key=lambda g: abs(g[0]/self.selected_rate-1)) if self.selected_rate else None
-            if current and abs(current[0]/self.selected_rate-1) > 0.20:
+            current = min(groups, key=lambda g: abs(g[0] / self.selected_rate - 1)) if self.selected_rate else None
+            if current and abs(current[0] / self.selected_rate - 1) > 0.2:
                 current = None
             selected = current
             if self.rate is None:
                 selected = best
-            elif current is None or (abs(best[0]/current[0]-1) > 0.15 and best[1] > 1.15*current[1]):
-                if self.pending_rate is None or abs(best[0]/self.pending_rate-1) > 0.15:
-                    self.pending_rate, self.pending_since = best[0], now
-                elif now-self.pending_since >= 1.0:
+            elif current is None or (abs(best[0] / current[0] - 1) > 0.15 and best[1] > 1.15 * current[1]):
+                if self.pending_rate is None or abs(best[0] / self.pending_rate - 1) > 0.15:
+                    (self.pending_rate, self.pending_since) = (best[0], now)
+                elif now - self.pending_since >= 1.0:
                     selected = best
                     self.pending_rate = self.pending_since = None
             else:
                 self.pending_rate = self.pending_since = None
             if selected:
-                self.rate = selected[0] if self.rate is None else 0.8*self.rate+0.2*selected[0]
+                self.rate = selected[0] if self.rate is None else 0.8 * self.rate + 0.2 * selected[0]
                 self.selected_rate = selected[0]
                 self.last_support = now
         if self.rate is None:
             if row.estimated_percent is not None:
-                return replace(row, status="Calibrating", estimated_percent=None,
-                               reason="Waiting for time-supported rate clusters.")
+                return replace(row, status='Calibrating', estimated_percent=None)
             return row
-        # Recompute the current level; never accumulate old percentages.
         self.percent = self.rate * (now - row.onset_s)
-        metadata = dict(rate_percent_per_s=self.rate, rate_pool_groups=self.group_count)
-        if now-self.last_support > self.hold_s or not 0 <= self.percent <= 100:
-            return replace(row, status="Uncertain", estimated_percent=None, **metadata,
-                           reason="Rate support expired or approximation outside 0-100%; withheld.")
-        acoustic_support = (row.status == "Tracking" and row.rate_percent_per_s is not None
-                            and abs(row.rate_percent_per_s/self.rate-1) <= 0.15)
-        return replace(row, status="Tracking" if acoustic_support else "Predicted",
-                       estimated_percent=float(self.percent), **metadata,
-                       reason=("Approximate fill from current pooled rate times elapsed pouring time."
-                               if acoustic_support else "Extrapolated rate-pool estimate; selected pitch not confirmed."))
+        if now - self.last_support > self.hold_s or not 0 <= self.percent <= 100:
+            return replace(row, status='Uncertain', estimated_percent=None, rate_percent_per_s=self.rate)
+        acoustic_support = row.status == 'Tracking' and row.rate_percent_per_s is not None and (abs(row.rate_percent_per_s / self.rate - 1) <= 0.15)
+        return replace(row, status='Tracking' if acoustic_support else 'Predicted', estimated_percent=float(self.percent), rate_percent_per_s=self.rate)
