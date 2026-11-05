@@ -67,7 +67,7 @@ def run():
     source = settings.AUDIO_DIRECTORY / settings.AUDIO_FILENAME
     destination = source.parent / "filtered" / f"{source.stem}_predicted_band.wav"
     destination.parent.mkdir(parents=True, exist_ok=True)
-    config = Config(background_s=settings.BACKGROUND_SECONDS,
+    config = Config(auto_onset=settings.AUTO_ONSET, background_s=settings.BACKGROUND_SECONDS,
                     background_margin_db=settings.BACKGROUND_MARGIN_DB,
                     tracking_dbfs=settings.TRACKING_THRESHOLD_DBFS)
     with sf.SoundFile(source) as audio:

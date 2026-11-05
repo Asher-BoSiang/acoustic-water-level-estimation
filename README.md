@@ -26,6 +26,7 @@ top of the file:
 ```python
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
 AUDIO_FILENAME = "watersound2.wav"
+AUTO_ONSET = True
 BACKGROUND_SECONDS = 1.0
 BACKGROUND_MARGIN_DB = 6.0
 ```
@@ -42,7 +43,22 @@ an earlier estimate. Results are saved under `prototype/output/` as
 `<audio-name>_timeline.txt` and `<audio-name>_frames.csv`; rerunning the same input
 overwrites those two result files.
 
-`BACKGROUND_SECONDS = 1.0` reserves the first second for background-only learning.
+`AUTO_ONSET = True` (the runner default) learns a short 0.3-second background
+seed, then waits for sustained activity above the background at any later time.
+Only quiet waiting frames update the background, with a two-second time constant;
+a candidate event freezes adaptation. A candidate must last 0.15 seconds, and
+its inferred start is reported separately from the time it is detected.
+A validated rising-resonance model provides later acoustic confirmation.
+An unconfirmed event interrupted for 0.6 seconds is discarded. The first
+0.3 seconds must still be background-only: arbitrary shorter prefixes cannot
+be reliably distinguished from pouring without prior background information.
+This is an acoustic heuristic, not a semantic pouring classifier; sustained
+non-pouring sounds can produce candidates. No earlier rows are backfilled.
+CSV includes `onset_detected_s` and `onset_confirmed_s` in addition to `onset_s`.
+Use CLI `--auto-onset` for this mode. Set `AUTO_ONSET = False` to retain the
+manual background behavior described below.
+
+In manual mode, `BACKGROUND_SECONDS = 1.0` reserves the first second for background-only learning.
 This interval must contain the running machinery or other background sound, but
 no pouring. Change it to match a known background-only prefix; set it to `0.0`
 to disable learning when a recording starts pouring immediately. The program
@@ -278,3 +294,13 @@ sample rate, and is mono PCM16. It filters the original waveform, while the
 existing background-suppressed analysis supplies the trajectory. The filtered
 audio is not fed back into water-level estimation. A cleaner sound does not
 establish correct pitch selection or fill accuracy. WAV exports are Git-eligible.
+
+## Batch recording analysis
+
+Run `prototype/.venv/bin/python prototype/src/analyze_recordings.py` to replay
+`watersound3.wav` through `watersound9.wav` with automatic onset. It writes
+per-frame CSV, half-second text timelines, and `new_recordings_summary.json`
+under `prototype/output/`. Tracking fraction counts available estimates among
+all frames from the inferred onset through file end, including calibration and
+any trailing silence. It is availability, not percentage accuracy. No recording
+end is treated as full, and no fixed 10-percentage-point rate is supplied.

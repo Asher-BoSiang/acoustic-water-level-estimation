@@ -7,14 +7,16 @@ from water_level import main
 
 # Change only AUDIO_FILENAME when testing another file in the same folder.
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
-AUDIO_FILENAME = "watersound2.wav"
+AUDIO_FILENAME = "watersound7.wav"
 
 # True paces input at audio speed. False runs the same causal algorithm faster.
 # This runner analyzes audio; it does not play sound or video.
 REALTIME = True
 PRINT_INTERVAL_SECONDS = 0.5
-# The initial interval must contain background only, with no pouring.
-# Set 0.0 to disable learning for files that start pouring immediately.
+# Automatic mode needs only an initial 0.3-second background-only seed.
+# The actual pouring onset is detected later from incoming audio.
+AUTO_ONSET = True
+# Used only when AUTO_ONSET is False.
 BACKGROUND_SECONDS = 1.0
 BACKGROUND_MARGIN_DB = 6.0
 # Minimum residual signal level after background suppression.
@@ -35,6 +37,8 @@ def run() -> None:
         "--background-seconds", str(BACKGROUND_SECONDS),
         "--background-margin-db", str(BACKGROUND_MARGIN_DB),
     ]
+    if AUTO_ONSET:
+        arguments.append("--auto-onset")
     if REALTIME:
         arguments.append("--realtime")
     main(arguments)

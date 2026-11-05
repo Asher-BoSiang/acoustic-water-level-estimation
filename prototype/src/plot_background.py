@@ -12,10 +12,10 @@ from water_level import Config, OnlineWaterLevelEstimator
 
 def run():
     path = settings.AUDIO_DIRECTORY / settings.AUDIO_FILENAME
-    config = Config(background_s=settings.BACKGROUND_SECONDS,
+    config = Config(auto_onset=settings.AUTO_ONSET, background_s=settings.BACKGROUND_SECONDS,
                     background_margin_db=settings.BACKGROUND_MARGIN_DB,
                     tracking_dbfs=settings.TRACKING_THRESHOLD_DBFS)
-    if config.background_s <= 0:
+    if not config.auto_onset and config.background_s <= 0:
         raise ValueError("Set BACKGROUND_SECONDS to a background-only interval before plotting.")
     times, before, after, gated = [], [], [], []
     with sf.SoundFile(path) as audio:
@@ -53,7 +53,7 @@ def run():
         axes[0].plot(frequencies[band], db(estimator.background_power)[band] + config.background_margin_db,
                      label=f"Acceptance threshold (+{config.background_margin_db:g} dB)", color="#f9844a", linestyle="--")
         axes[0].set(xlim=(0, maximum), ylim=(-110, -10), xlabel="Frequency (Hz)",
-                    ylabel="Power / bin (dBFS)", title=f"Background profile: first {config.background_s:g} s")
+                    ylabel="Power / bin (dBFS)", title=("Background profile at end of causal replay" if config.auto_onset else f"Background profile: first {estimator.background_end:g} s"))
         axes[0].legend(fontsize=9, loc="upper right")
         axes[0].grid(alpha=0.2)
         titles = ["Before suppression (causally smoothed after background learning)",
@@ -64,7 +64,7 @@ def run():
         for ax, values, title in zip(axes[1:], (before, after, gated), titles):
             mesh = ax.pcolormesh(times, frequencies[band], db(values).T[band],
                                  shading="nearest", cmap=cmap, vmin=-100, vmax=-20, rasterized=True)
-            ax.axvline(config.background_s, color="#46dfed", linestyle="--", linewidth=1)
+            ax.axvline(estimator.background_end, color="#46dfed", linestyle="--", linewidth=1)
             ax.axhline(config.min_frequency, color="white", linestyle=":", linewidth=0.8)
             ax.set(xlim=(0, times[-1]), ylim=(0, maximum), ylabel="Frequency (Hz)", title=title)
             fig.colorbar(mesh, ax=ax, label="Power / bin (dBFS)", pad=0.01)

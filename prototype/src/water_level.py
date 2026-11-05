@@ -29,6 +29,8 @@ class Config:
     max_frequency: float = 8000.0
     activity_dbfs: float = -45.0
     tracking_dbfs: float = -60.0
+    auto_onset: bool = False
+    background_seed_s: float = 0.3
     background_s: float = 1.0
     background_margin_db: float = 6.0
     onset_hold_s: float = 0.15
@@ -67,6 +69,8 @@ class Estimate:
     model_revision: int = 0
     model_updated_s: float | None = None
     candidate_count: int = 0
+    onset_detected_s: float | None = None
+    onset_confirmed_s: float | None = None
 
 
 class OnlineWaterLevelEstimator:
@@ -97,6 +101,11 @@ class OnlineWaterLevelEstimator:
             raise ValueError("Require 0 < model_update_gain <= 1 and confirmation_s > 0.")
         if c.fit_interval_s <= 0 or c.stale_model_s < c.fit_interval_s:
             raise ValueError("Require stale_model_s >= fit_interval_s > 0.")
+        if not np.isfinite(c.background_seed_s) or c.background_seed_s < (c.frame_size + 2 * c.hop_size) / sample_rate:
+            raise ValueError("Automatic background seed must cover at least three frames.")
+        self.background_end = c.background_seed_s if c.auto_onset else c.background_s
+        self.onset_detected = None
+        self.last_active = None
         self.sample_rate = sample_rate
         self.window = np.hanning(c.frame_size)
         self.frequencies = np.fft.rfftfreq(c.frame_size, 1 / sample_rate)
@@ -173,8 +182,8 @@ class OnlineWaterLevelEstimator:
     def _analyze(self, frame: np.ndarray, end_time: float) -> Estimate:
         c = self.config
         center_time = end_time - c.frame_size / (2 * self.sample_rate)
-        if c.background_s > 0 and self.background_power is None:
-            if end_time <= c.background_s:
+        if self.background_end > 0 and self.background_power is None:
+            if end_time <= self.background_end:
                 magnitude = np.abs(np.fft.rfft((frame - frame.mean()) * self.window))
                 self.background_frames.append(magnitude ** 2)
                 return Estimate(end_time, "Background", reason="Learning background only; do not pour yet.")
@@ -195,14 +204,30 @@ class OnlineWaterLevelEstimator:
             # Machinery cannot trigger onset merely by being loud: activity must
             # contain in-band peaks above its prior spectrum and an absolute floor.
             active = self.excess_dbfs >= c.tracking_dbfs and len(peaks.frequencies) > 0
+        if c.auto_onset and self.model is None:
+            if active:
+                self.last_active = end_time
+            # Discard interrupted, unconfirmed events instead of anchoring a
+            # later pour to an earlier click or handling noise.
+            if self.onset is not None and self.last_active is not None and end_time - self.last_active > 0.6:
+                self.onset = self.onset_detected = None
+                self.activity_start = self.activity_since = None
+                self.history.clear()
+                self.last_history_time = self.last_fit_time = -np.inf
+                self.tracker = MultiTrackTracker(c)
+            if self.onset is None and not active and self.activity_start is None:
+                # Adapt only during quiet waiting, never during a candidate pour.
+                gain = 1 - np.exp(-c.hop_size / self.sample_rate / 2.0)
+                self.background_power = (1 - gain) * self.background_power + gain * self.spectrum ** 2
         if self.onset is None:
             if active:
                 if self.activity_start is None:
-                    self.activity_start = max(c.background_s, end_time - c.frame_size / self.sample_rate)
+                    self.activity_start = max(self.background_end, end_time - c.frame_size / self.sample_rate)
                     self.activity_since = end_time
                 confirmation_start = self.activity_since if self.background_power is not None else self.activity_start
                 if end_time - confirmation_start >= c.onset_hold_s:
                     self.onset = self.activity_start
+                    self.onset_detected = end_time
             else:
                 self.activity_start = None
                 self.activity_since = None
@@ -229,7 +254,7 @@ class OnlineWaterLevelEstimator:
                 self.calibration_time = end_time
         if self.model is None:
             return Estimate(end_time, "Calibrating", onset_s=self.onset,
-                            candidate_count=len(self.tracker.tracks),
+                            candidate_count=len(self.tracker.tracks), onset_detected_s=self.onset_detected,
                             reason="Comparing resonance candidates and validating them on new audio.")
 
         model = self.model
@@ -242,6 +267,8 @@ class OnlineWaterLevelEstimator:
             model_revision=self.tracker.revision,
             model_updated_s=self.tracker.updated_s,
             candidate_count=len(self.tracker.tracks),
+            onset_detected_s=self.onset_detected,
+            onset_confirmed_s=self.calibration_time,
         )
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
@@ -298,6 +325,7 @@ def main(argv: list[str] | None = None) -> None:
                         help="Initial background-only duration (default: 1.0); use 0 to disable learning.")
     parser.add_argument("--background-margin-db", type=float, default=Config().background_margin_db,
                         help="Required spectral power margin above background (default: 6 dB).")
+    parser.add_argument("--auto-onset", action="store_true", help="Learn a short background seed, then automatically detect pouring onset.")
     args = parser.parse_args(argv)
     if not np.isfinite(args.interval) or args.interval <= 0:
         parser.error("--interval must be a finite positive number.")
@@ -316,7 +344,7 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(str(error))
         try:
             estimator = OnlineWaterLevelEstimator(audio.samplerate, Config(
-                tracking_dbfs=args.tracking_dbfs, background_s=args.background_seconds,
+                tracking_dbfs=args.tracking_dbfs, background_s=args.background_seconds, auto_onset=args.auto_onset,
                 background_margin_db=args.background_margin_db,
             ))
         except ValueError as error:
@@ -341,7 +369,9 @@ def main(argv: list[str] | None = None) -> None:
         emit("Assumptions: initially empty cylindrical cup, constant flow, negligible open-end correction.")
         emit("Percentages are model approximations, not ground-truth capacity measurements.")
         emit("Rows use only audio received by their timestamps; calibration does not backfill earlier rows.")
-        if estimator.config.background_s > 0:
+        if estimator.config.auto_onset:
+            emit(f"Automatic onset: initial {estimator.config.background_seed_s:g} s must contain background only; waiting duration is automatic.")
+        elif estimator.config.background_s > 0:
             emit(f"Background-only learning: first {estimator.config.background_s:g} s. Do not pour during this interval.")
             emit(f"Required excess: {estimator.config.background_margin_db:g} dB above background; residual signal floor {estimator.config.tracking_dbfs:g} dBFS.")
         else:
@@ -351,6 +381,7 @@ def main(argv: list[str] | None = None) -> None:
         clock_start = time.monotonic()
         read_samples = 0
         calibration_reported = False
+        reported_onset = None
         for block in audio.blocks(blocksize=estimator.config.hop_size, dtype="float64", always_2d=True):
             read_samples += len(block)
             if args.realtime:
@@ -358,6 +389,9 @@ def main(argv: list[str] | None = None) -> None:
             for result in estimator.process(block.mean(axis=1)):
                 if writer:
                     writer.writerow(asdict(result))
+                if result.onset_s is not None and result.onset_s != reported_onset:
+                    reported_onset = result.onset_s
+                    emit(f"Candidate pouring onset {result.onset_s:.3f} s; detected at {result.time_s:.3f} s; awaiting resonance confirmation.")
                 calibrated_now = result.calibration_time_s is not None and not calibration_reported
                 if calibrated_now:
                     calibration_reported = True
