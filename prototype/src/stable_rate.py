@@ -1,4 +1,4 @@
-"""Causal, quality-weighted rate clusters and gradual present-level correction."""
+"""Causal, quality-weighted rate clusters and direct elapsed-time fill estimates."""
 
 from collections import deque
 from dataclasses import replace
@@ -10,7 +10,7 @@ class StableRate:
         self.window_s, self.hold_s = window_s, hold_s
         self.samples = deque()
         self.revision = None
-        self.rate = self.percent = self.last_time = self.last_support = None
+        self.rate = self.percent = self.last_support = None
         self.pending_rate = self.pending_since = None
         self.group_count = 0
         self.selected_rate = None
@@ -82,17 +82,9 @@ class StableRate:
                 return replace(row, status="Calibrating", estimated_percent=None,
                                reason="Waiting for time-supported rate clusters.")
             return row
-        dt = 0 if self.last_time is None else now-self.last_time
-        target = self.rate*(now-row.onset_s)
-        if self.percent is None:
-            self.percent = target
-        else:
-            self.percent += self.rate*dt
-            # Correct only the present state, without revising emitted rows.
-            if now-self.last_support <= 0.4:
-                correction = (target-self.percent)*(1-np.exp(-dt/2.0))
-                self.percent += float(np.clip(correction, -2*self.rate*dt, 2*self.rate*dt))
-        self.last_time = now
+        # Recompute only the present estimate from the currently accepted rate.
+        # Earlier percentages never enter this calculation or get rewritten.
+        self.percent = self.rate * (now - row.onset_s)
         metadata = dict(rate_percent_per_s=self.rate, rate_pool_groups=self.group_count)
         if now-self.last_support > self.hold_s or not 0 <= self.percent <= 100:
             return replace(row, status="Uncertain", estimated_percent=None, **metadata,
@@ -101,5 +93,5 @@ class StableRate:
                             and abs(row.rate_percent_per_s/self.rate-1) <= 0.15)
         return replace(row, status="Tracking" if acoustic_support else "Predicted",
                        estimated_percent=float(self.percent), **metadata,
-                       reason=("Approximate fill from weighted rate pool with present-state correction."
+                       reason=("Approximate fill from current pooled rate times elapsed pouring time."
                                if acoustic_support else "Extrapolated rate-pool estimate; selected pitch not confirmed."))

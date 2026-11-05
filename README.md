@@ -352,11 +352,13 @@ least four time bins spanning 0.75 seconds and recent evidence. A challenger
 must persist for one second and exceed a supported current group's score by
 15% before replacing it. No preferred rate or endpoint level is supplied.
 
-The selected group updates the output rate with gain 0.2. Fill integrates forward
-and gradually approaches the current model's rate-times-elapsed-time estimate,
-with a two-second correction time constant and bounded correction speed. This
-can correct an early level bias, and can legitimately decrease the current
-approximation. Previously emitted rows are never rewritten. Geometry remains
+The selected group updates the output rate with gain 0.2. Each current fill
+estimate is calculated directly as `current_rate_pps * (now - inferred_onset)`.
+Previously estimated percentages are not accumulated or used to smooth fill.
+A newly accepted rate therefore corrects the present level immediately, while
+the rate itself still uses the pool's smoothing and switching safeguards. The
+current approximation may jump upward or downward; past rows are never rewritten.
+An incorrect inferred onset or persistent rate bias can still affect all outputs. Geometry remains
 the cylindrical approximation; taper correction is not implemented.
 
 `Tracking` denotes agreement with the selected acoustic pitch model; `Predicted`

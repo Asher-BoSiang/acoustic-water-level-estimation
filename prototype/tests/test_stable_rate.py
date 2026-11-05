@@ -101,3 +101,24 @@ def test_lower_background_margin_does_not_emit_fill_for_noise():
     signal = np.random.default_rng(37).normal(0, .02, 5*16000)
     _, rows = process_blocks(signal, config=Config(auto_onset=True, background_margin_db=3))
     assert all(r.estimated_percent is None for r in rows)
+
+
+@pytest.mark.parametrize("early_rate,new_rate", [(12, 5), (4, 9)])
+def test_current_fill_always_uses_current_rate_and_full_elapsed_time(early_rate, new_rate):
+    from dataclasses import replace
+    f = StableRate()
+    emitted = []
+    for i in range(48):
+        sample = replace(row(3+i*.25, early_rate if i < 8 else new_rate, i), onset_s=2)
+        result = f.process(sample)
+        if result.estimated_percent is not None:
+            assert result.estimated_percent == pytest.approx(
+                result.rate_percent_per_s * (result.time_s - 2), abs=1e-10)
+        emitted.append(result)
+    assert emitted[4].estimated_percent == pytest.approx(early_rate * 2)
+    # Even a corrupted old level cannot contaminate the next current estimate.
+    f.percent = -10000
+    result = f.process(replace(row(15, new_rate, 48), onset_s=2))
+    if result.estimated_percent is not None:
+        assert result.estimated_percent == pytest.approx(result.rate_percent_per_s * 13)
+    assert emitted[4].estimated_percent == pytest.approx(early_rate * 2)
