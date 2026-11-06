@@ -49,8 +49,6 @@ class Estimate:
     rate_percent_per_s: float | None = None
     onset_s: float | None = None
     calibration_time_s: float | None = None
-    model_id: int | None = None
-    model_revision: int = 0
     pool_input_rate_percent_per_s: float | None = None
 
 class OnlineWaterLevelEstimator:
@@ -217,7 +215,7 @@ class OnlineWaterLevelEstimator:
         if self.model is None:
             return Estimate(end_time, 'Calibrating', onset_s=self.onset)
         model = self.model
-        metadata = dict(rate_percent_per_s=100 * model.rate, onset_s=self.onset, calibration_time_s=self.calibration_time, model_id=self.previous_track_id, model_revision=self.tracker.revision)
+        metadata = dict(rate_percent_per_s=100 * model.rate, onset_s=self.onset, calibration_time_s=self.calibration_time)
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
             return Estimate(end_time, 'Uncertain', **metadata)

@@ -199,7 +199,6 @@ class MultiTrackTracker:
         self.tracks: list[Hypothesis] = []
         self.active_id: int | None = None
         self.ready = False
-        self.revision = 0
         self.last_update = -np.inf
         self.next_identifier = 1
         self.pending_id: int | None = None
@@ -273,7 +272,6 @@ class MultiTrackTracker:
         else:
             self.pending_id = None
         self.ready = True
-        self.revision += 1
         # Wait briefly after switching lines.
         if old_id is not None and old_id != self.active_id:
             self.ready = False

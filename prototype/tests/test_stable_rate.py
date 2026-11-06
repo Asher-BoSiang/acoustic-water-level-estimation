@@ -10,14 +10,18 @@ from test_water_level import process_blocks, synthetic_pour
 
 def row(t, rate, revision, status="Tracking"):
     return Estimate(t, status, estimated_percent=rate*t if status == "Tracking" else None,
-                    rate_percent_per_s=rate, model_revision=revision, onset_s=0)
+                    rate_percent_per_s=rate, onset_s=0)
+
+
+def candidates_for(sample):
+    return [(sample.rate_percent_per_s, 1.0)] if sample.status == "Tracking" else []
 
 
 @pytest.mark.parametrize("rate", [3, 7, 16])
 def test_consensus_uses_observed_rate_not_fixed_target(rate):
     f = StableRate()
     for i in range(4):
-        result = f.process(row(1+i*.25, rate, i))
+        result = f.process(row(1+i*.25, rate, i), candidates_for(row(1+i*.25, rate, i)))
     assert result.status == "Tracking"
     assert result.rate_percent_per_s == pytest.approx(rate)
     assert result.estimated_percent == pytest.approx(1.75*rate)
@@ -26,9 +30,9 @@ def test_consensus_uses_observed_rate_not_fixed_target(rate):
 def test_extreme_values_do_not_change_stable_rate():
     f = StableRate()
     for i in range(6):
-        f.process(row(1+i*.25, 7, i))
-    before = f.percent
-    result = f.process(row(2.5, 45, 7))
+        f.process(row(1+i*.25, 7, i), candidates_for(row(1+i*.25, 7, i)))
+    before = f.rate * 2.25
+    result = f.process(row(2.5, 45, 7), candidates_for(row(2.5, 45, 7)))
     assert result.status == "Predicted"
     assert result.rate_percent_per_s == pytest.approx(7)
     assert result.estimated_percent == pytest.approx(before + 7*.25)
@@ -37,24 +41,24 @@ def test_extreme_values_do_not_change_stable_rate():
 def test_missing_audio_is_predicted_then_expires():
     f = StableRate(hold_s=3)
     for i in range(4):
-        f.process(row(1+i*.25, 7, i))
-    assert f.process(row(2, 7, 3, "Uncertain")).status == "Predicted"
-    expired = f.process(row(5, 7, 3, "Uncertain"))
+        f.process(row(1+i*.25, 7, i), candidates_for(row(1+i*.25, 7, i)))
+    assert f.process(row(2, 7, 3, "Uncertain"), candidates_for(row(2, 7, 3, "Uncertain"))).status == "Predicted"
+    expired = f.process(row(5, 7, 3, "Uncertain"), candidates_for(row(5, 7, 3, "Uncertain")))
     assert expired.status == "Uncertain"
     assert expired.estimated_percent is None
 
 
-def test_repeated_same_model_does_not_create_confirmation():
+def test_no_new_candidates_cannot_create_confirmation():
     f = StableRate()
     for t in np.arange(1, 3, .05):
-        assert f.process(row(t, 7, 1)).estimated_percent is None
+        assert f.process(row(t, 7, 1), []).estimated_percent is None
 
 
 def test_stable_rate_can_adapt_after_sustained_new_evidence():
     f = StableRate()
     emitted = []
     for i in range(32):
-        emitted.append(f.process(row(1+i*.25, 7 if i < 8 else 11, i)))
+        emitted.append(f.process(row(1+i*.25, 7 if i < 8 else 11, i), candidates_for(row(1+i*.25, 7 if i < 8 else 11, i))))
     assert emitted[-1].rate_percent_per_s > 10
     assert emitted[4].rate_percent_per_s == pytest.approx(7)
     percentages = [r.estimated_percent for r in emitted if r.estimated_percent is not None]
@@ -88,7 +92,7 @@ def test_wrong_early_level_can_be_corrected_without_rewriting_outputs():
     early = []
     last = None
     for i in range(52):
-        last = f.process(row(1+i*.25, 12 if i<8 else 5, i))
+        last = f.process(row(1+i*.25, 12 if i<8 else 5, i), candidates_for(row(1+i*.25, 12 if i<8 else 5, i)))
         if i<8:
             early.append(last)
     assert early[-1].rate_percent_per_s == pytest.approx(12)
@@ -110,15 +114,13 @@ def test_current_fill_always_uses_current_rate_and_full_elapsed_time(early_rate,
     emitted = []
     for i in range(48):
         sample = replace(row(3+i*.25, early_rate if i < 8 else new_rate, i), onset_s=2)
-        result = f.process(sample)
+        result = f.process(sample, candidates_for(sample))
         if result.estimated_percent is not None:
             assert result.estimated_percent == pytest.approx(
                 result.rate_percent_per_s * (result.time_s - 2), abs=1e-10)
         emitted.append(result)
     assert emitted[4].estimated_percent == pytest.approx(early_rate * 2)
-    # Even a corrupted old level cannot contaminate the next current estimate.
-    f.percent = -10000
-    result = f.process(replace(row(15, new_rate, 48), onset_s=2))
+    result = f.process(replace(row(15, new_rate, 48), onset_s=2), candidates_for(replace(row(15, new_rate, 48), onset_s=2)))
     if result.estimated_percent is not None:
         assert result.estimated_percent == pytest.approx(result.rate_percent_per_s * 13)
     assert emitted[4].estimated_percent == pytest.approx(early_rate * 2)

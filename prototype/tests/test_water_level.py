@@ -46,7 +46,6 @@ def test_known_initial_rate_and_fill(harmonic):
         expected = 10 * (row.time_s - 0.5)
         assert row.estimated_percent == pytest.approx(expected, abs=2)
     assert all(row.rate_percent_per_s == pytest.approx(10, abs=0.6) for row in valid)
-    assert valid[-1].model_revision > valid[0].model_revision
 
 
 def test_no_backfill_before_calibration():

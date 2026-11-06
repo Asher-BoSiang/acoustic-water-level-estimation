@@ -8,8 +8,7 @@ class StableRate:
     def __init__(self, window_s=8.0, hold_s=3.0):
         (self.window_s, self.hold_s) = (window_s, hold_s)
         self.samples = deque()
-        self.revision = None
-        self.rate = self.percent = self.last_support = None
+        self.rate = self.last_support = None
         self.pending_rate = self.pending_since = None
         self.selected_rate = None
 
@@ -38,18 +37,12 @@ class StableRate:
             result.append((median, float(weights.sum())))
         return result
 
-    def process(self, row, candidates=None):
+    def process(self, row, candidates):
         now = row.time_s
         while self.samples and now - self.samples[0][0] > self.window_s:
             self.samples.popleft()
-        fresh = candidates is not None and bool(candidates)
-        if candidates is None:
-            fresh = row.status == 'Tracking' and row.model_revision != self.revision
-            candidates = [(row.rate_percent_per_s, 1.0)] if fresh else []
-            if fresh:
-                self.revision = row.model_revision
         self.samples.extend((now, float(rate), float(quality)) for rate, quality in candidates)
-        groups = self.groups(now) if fresh else []
+        groups = self.groups(now) if candidates else []
         if groups:
             best = max(groups, key=lambda g: g[1])
             current = min(groups, key=lambda g: abs(g[0] / self.selected_rate - 1)) if self.selected_rate else None
@@ -74,8 +67,8 @@ class StableRate:
             if row.estimated_percent is not None:
                 return replace(row, status='Calibrating', estimated_percent=None)
             return row
-        self.percent = self.rate * (now - row.onset_s)
-        if now - self.last_support > self.hold_s or not 0 <= self.percent <= 100:
+        percent = self.rate * (now - row.onset_s)
+        if now - self.last_support > self.hold_s or not 0 <= percent <= 100:
             return replace(row, status='Uncertain', estimated_percent=None, rate_percent_per_s=self.rate)
         acoustic_support = row.status == 'Tracking' and row.rate_percent_per_s is not None and (abs(row.rate_percent_per_s / self.rate - 1) <= 0.15)
-        return replace(row, status='Tracking' if acoustic_support else 'Predicted', estimated_percent=float(self.percent), rate_percent_per_s=self.rate)
+        return replace(row, status='Tracking' if acoustic_support else 'Predicted', estimated_percent=float(percent), rate_percent_per_s=self.rate)
