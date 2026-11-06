@@ -1,4 +1,4 @@
-"""Plot the configured recording using the estimator's actual causal spectra."""
+"""Plot the background and the audio spectrum."""
 
 import matplotlib
 matplotlib.use("Agg")
@@ -18,7 +18,7 @@ def run():
     times, before, after, gated = [], [], [], []
     with sf.SoundFile(path) as audio:
         estimator = OnlineWaterLevelEstimator(audio.samplerate, config)
-        # One hop per call ensures each stored spectrum belongs to its emitted row.
+        # Read one audio block at a time.
         for block in audio.blocks(blocksize=config.hop_size, always_2d=True):
             for row in estimator.process(block.mean(axis=1)):
                 times.append(row.time_s)
@@ -34,7 +34,7 @@ def run():
                     before.append(power.copy())
                     after.append(residual)
                     gated.append(np.where(keep, residual, 0))
-    # Fixed FFT normalization: common dB scale, never normalize panels individually.
+    # Use the same scale for all plots.
     scale = 2 / (config.frame_size * np.sum(estimator.window ** 2))
     def db(power):
         return 10 * np.log10(np.maximum(np.asarray(power) * scale, 1e-12))

@@ -1,4 +1,4 @@
-"""Causal, quality-weighted rate clusters and direct elapsed-time fill estimates."""
+"""Group similar rates and estimate the current level."""
 from collections import deque
 from dataclasses import replace
 import numpy as np
@@ -22,7 +22,7 @@ class StableRate:
         result = []
         for cluster in clusters:
             buckets = {}
-            for (t, rate, quality, source) in cluster:
+            for t, rate, quality in cluster:
                 key = int((t + 1e-08) / 0.25)
                 weight = quality * np.exp(-(now - t) / 3.0)
                 if key not in buckets or weight > buckets[key][2]:
@@ -45,12 +45,10 @@ class StableRate:
         fresh = candidates is not None and bool(candidates)
         if candidates is None:
             fresh = row.status == 'Tracking' and row.model_revision != self.revision
-            candidates = [(row.rate_percent_per_s, 1.0, row.model_id)] if fresh else []
+            candidates = [(row.rate_percent_per_s, 1.0)] if fresh else []
             if fresh:
                 self.revision = row.model_revision
-        for (rate, quality, source) in candidates:
-            if rate is not None and np.isfinite(rate) and (rate > 0) and np.isfinite(quality) and (quality > 0):
-                self.samples.append((now, float(rate), min(float(quality), 1.0), source))
+        self.samples.extend((now, float(rate), float(quality)) for rate, quality in candidates)
         groups = self.groups(now) if fresh else []
         if groups:
             best = max(groups, key=lambda g: g[1])

@@ -1,8 +1,4 @@
-"""Causal empty-start pouring estimator with competing inverse-pitch models.
-
-Percentages neglect the open-end correction and are acoustic approximations,
-not calibrated measurements of total capacity. No recording length is used.
-"""
+"""Estimate water level from pouring sounds."""
 from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, replace
@@ -58,7 +54,7 @@ class Estimate:
     pool_input_rate_percent_per_s: float | None = None
 
 class OnlineWaterLevelEstimator:
-    """Consume mono PCM blocks and emit immutable estimates at frame end times."""
+    """Read mono audio and estimate the water level."""
 
     def __init__(self, sample_rate: int, config: Config | None=None):
         self.config = config or Config()
@@ -90,7 +86,7 @@ class OnlineWaterLevelEstimator:
         self.pitch_history: deque[float] = deque(maxlen=5)
 
     def process(self, samples: np.ndarray) -> list[Estimate]:
-        """Process any block size; never pad or flush using future samples."""
+        """Use only the audio received so far."""
         samples = np.asarray(samples, dtype=np.float64)
         self.buffer = np.concatenate((self.buffer, samples))
         estimates = []
@@ -111,10 +107,10 @@ class OnlineWaterLevelEstimator:
                     for track in self.tracker.tracks:
                         if track.validated_s < c.confirmation_s or end_time - track.last_fit > c.fit_interval_s:
                             continue
-                        (scores, _, _, _) = support(track.model.intercept, track.model.slope, *data, c.match_tolerance)
+                        scores, _ = support(track.model.intercept, track.model.slope, *data, c.match_tolerance)
                         if np.mean(scores > 0) >= 0.5:
                             quality = track.model.coverage * max(0, track.model.r_squared) * min(1, float(scores.mean()))
-                            candidates.append((100 * track.model.rate, quality, track.identifier))
+                            candidates.append((100 * track.model.rate, quality))
             result = self.rate_filter.process(row, candidates) if c.stable_rate else row
             if candidates:
                 ordered = sorted(candidates, key=lambda candidate: candidate[0])
@@ -170,12 +166,13 @@ class OnlineWaterLevelEstimator:
             self.background_power = np.quantile(self.background_frames, 0.8, axis=0)
             self.background_power = np.maximum(self.background_power, median_filter(self.background_power, size=5, mode='nearest'))
             self.background_frames.clear()
-        rms = np.sqrt(np.mean((frame - frame.mean()) ** 2))
-        threshold = c.activity_dbfs if self.model is None else c.tracking_dbfs
-        active = 20 * np.log10(max(rms, 1e-12)) >= threshold
         peaks = self._peaks(frame, center_time)
         if self.background_power is not None:
             active = self.excess_dbfs >= c.tracking_dbfs and len(peaks.frequencies) > 0
+        else:
+            rms = np.sqrt(np.mean((frame - frame.mean()) ** 2))
+            threshold = c.activity_dbfs if self.model is None else c.tracking_dbfs
+            active = 20 * np.log10(max(rms, 1e-12)) >= threshold
         if c.auto_onset and self.model is None:
             if active:
                 self.last_active = end_time
@@ -227,11 +224,10 @@ class OnlineWaterLevelEstimator:
         if not self.tracker.ready:
             self.pitch_history.clear()
             return Estimate(end_time, 'Recalibrating', **metadata)
-        observation = self.tracker.observe(peaks, self.onset)
-        if observation is None:
+        pitch = self.tracker.observe(peaks, self.onset)
+        if pitch is None:
             self.pitch_history.clear()
             return Estimate(end_time, 'Uncertain', **metadata)
-        pitch = observation[0]
         self.pitch_history.append(1 / pitch)
         inverse = float(np.median(self.pitch_history))
         percent = 100 * model.rate * (end_time - self.onset)

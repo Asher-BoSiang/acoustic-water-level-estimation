@@ -77,8 +77,8 @@ def test_duplicate_candidates_cannot_outvote_independent_time_support():
     a, b = StableRate(), StableRate()
     for i in range(8):
         t = 1+i*.25
-        ra = a.process(row(t, 7, i), [(7, 1, 1), (20, .1, 2)])
-        rb = b.process(row(t, 7, i), [(7, 1, 1)] + [(20, .1, j) for j in range(100)])
+        ra = a.process(row(t, 7, i), [(7, 1), (20, .1)])
+        rb = b.process(row(t, 7, i), [(7, 1)] + [(20, .1) for j in range(100)])
         assert ra == rb
     assert ra.rate_percent_per_s == pytest.approx(7)
 

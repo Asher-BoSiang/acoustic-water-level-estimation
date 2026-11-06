@@ -55,7 +55,7 @@ def test_harmonic_changes_preserve_the_fill_rate():
     assert all(model.rate == pytest.approx(0.1, abs=0.002) for _, _, model in accepted)
     observation = tracker.observe(signal(6), 0)
     assert observation is not None
-    assert observation[2] == 5
+    assert observation == pytest.approx(700 / (1 - 0.1 * 6))
 
 
 def test_wrong_early_trajectory_can_be_replaced_without_rewriting_history():

@@ -1,4 +1,4 @@
-"""Causal multi-hypothesis tracking of linear inverse-frequency trajectories."""
+"""Track several possible pitch lines."""
 
 from __future__ import annotations
 
@@ -52,23 +52,23 @@ def observations(frames: list[PitchFrame], onset: float):
 
 
 def support(intercept, slope, times, frequencies, strengths, tolerance):
-    """Score observed peaks and their odd-harmonic interpretations per frame."""
+    """Score peaks near each pitch line."""
     inverse = intercept + slope * times
     error = np.abs(frequencies[:, :, None] * inverse[:, None, None] / HARMONICS - 1)
     weights = strengths[:, :, None] * HARMONIC_WEIGHTS
     values = np.where((error <= tolerance) & (inverse[:, None, None] > 0),
                       weights * (1 - (error / tolerance) ** 2), 0)
-    # Keep weak harmonic evidence alongside the strongest peak.
+    # Use the weaker peaks too.
     per_harmonic = values.max(axis=1)
     scores = per_harmonic.max(axis=1) + 0.15 * (per_harmonic.sum(axis=1) - per_harmonic.max(axis=1))
     flat_index = values.reshape(len(times), -1).argmax(axis=1)
     peak_index, harmonic_index = np.divmod(flat_index, len(HARMONICS))
     chosen = frequencies[np.arange(len(times)), peak_index] / HARMONICS[harmonic_index]
-    return scores, chosen, peak_index, harmonic_index
+    return scores, chosen
 
 
 def align_model(candidate: Model, reference: Model, elapsed: float, config: Config) -> Model | None:
-    """Align constant harmonic multiples; never treat a rate change as a harmonic."""
+    """Match pitch lines at different multiples."""
     ratio = candidate.frequency(elapsed) / reference.frequency(elapsed)
     if not np.isfinite(ratio) or ratio <= 0:
         return None
@@ -82,7 +82,7 @@ def align_model(candidate: Model, reference: Model, elapsed: float, config: Conf
 
 def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
                          previous: tuple[Model, ...] = ()) -> list[Model]:
-    """Search all recent candidates independently of the currently active model."""
+    """Find new lines from recent peaks."""
     if len(frames) < 20:
         return []
     times, frequencies, strengths = observations(frames, onset)
@@ -109,12 +109,12 @@ def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
         return []
 
     ranked = []
-    # A bounded batch avoids large temporary arrays with many harmonic candidates.
+    weights = (strengths[:, :, None] * HARMONIC_WEIGHTS).reshape(len(times), -1)
+    # Check 64 lines at a time.
     for start in range(0, len(seeds), 64):
         lines = np.asarray(seeds[start:start + 64])
         inverse = lines[:, 0, None] + lines[:, 1, None] * times
         error = np.abs(expanded[None, :, :] * inverse[:, :, None] - 1)
-        weights = (strengths[:, :, None] * HARMONIC_WEIGHTS).reshape(len(times), -1)
         values = np.where((error <= config.match_tolerance) & (inverse[:, :, None] > 0),
                           weights[None, :, :] * (1 - (error / config.match_tolerance) ** 2), 0)
         harmonic_support = values.reshape(len(lines), len(times), 8, 3).max(axis=2)
@@ -122,7 +122,7 @@ def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
             harmonic_support.sum(axis=2) - harmonic_support.max(axis=2))).mean(axis=1)
         ranked.extend((float(score), float(a), float(b)) for score, (a, b) in zip(scores, lines))
 
-    # Refine distinct trajectories, including alternatives to the active model.
+    # Keep different lines to compare.
     diverse = []
     for score, a, b in sorted(ranked, reverse=True):
         model = Model(a, b, 0, 0, score)
@@ -137,13 +137,13 @@ def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
     for seed in diverse:
         a, b = seed.intercept, seed.slope
         for _ in range(3):
-            scores, chosen, _, _ = support(a, b, times, frequencies, strengths, config.match_tolerance)
+            scores, chosen = support(a, b, times, frequencies, strengths, config.match_tolerance)
             valid = (scores > 0) & np.isfinite(chosen)
             if np.count_nonzero(valid) < 15:
                 break
             b, a = np.polyfit(times[valid], 1 / chosen[valid], 1, w=np.sqrt(scores[valid]))
         else:
-            scores, chosen, _, _ = support(a, b, times, frequencies, strengths, config.match_tolerance)
+            scores, chosen = support(a, b, times, frequencies, strengths, config.match_tolerance)
             valid = (scores > 0) & np.isfinite(chosen)
             if np.count_nonzero(valid) < 15:
                 continue
@@ -192,7 +192,7 @@ class Hypothesis:
 
 
 class MultiTrackTracker:
-    """Maintain competing models, validate on new audio, and switch with hysteresis."""
+    """Check pitch lines with new audio before switching."""
 
     def __init__(self, config: Config):
         self.config = config
@@ -200,7 +200,6 @@ class MultiTrackTracker:
         self.active_id: int | None = None
         self.ready = False
         self.revision = 0
-        self.updated_s: float | None = None
         self.last_update = -np.inf
         self.next_identifier = 1
         self.pending_id: int | None = None
@@ -212,13 +211,13 @@ class MultiTrackTracker:
 
     def update(self, frames: list[PitchFrame], onset: float, now: float) -> None:
         c = self.config
-        # Validate old models with newly received frames before refitting.
+        # Test old lines with new audio first.
         new_frames = [frame for frame in frames if frame.time_s > self.last_update]
         if self.tracks and new_frames:
             data = observations(new_frames, onset)
             elapsed = min(now - self.last_update, c.fit_interval_s * 2)
             for track in self.tracks:
-                scores, _, _, _ = support(track.model.intercept, track.model.slope, *data, c.match_tolerance)
+                scores, _ = support(track.model.intercept, track.model.slope, *data, c.match_tolerance)
                 supported = np.mean(scores > 0) >= 0.5
                 track.validated_s = track.validated_s + elapsed if supported else 0.0
                 track.evidence = 0.6 * track.evidence + 0.4 * float(scores.mean())
@@ -274,20 +273,19 @@ class MultiTrackTracker:
         else:
             self.pending_id = None
         self.ready = True
-        self.updated_s = now
         self.revision += 1
-        # Mark model switches with a short recalibration interval.
+        # Wait briefly after switching lines.
         if old_id is not None and old_id != self.active_id:
             self.ready = False
 
     def observe(self, frame: PitchFrame, onset: float):
-        """Return inferred resonance, raw peak, and harmonic number for current audio."""
+        """Return the pitch if it matches."""
         active = self.active
         if not self.ready or active is None or not len(frame.frequencies):
             return None
         data = observations([frame], onset)
-        scores, chosen, peaks, harmonics = support(
+        scores, chosen = support(
             active.model.intercept, active.model.slope, *data, self.config.match_tolerance)
         if scores[0] <= 0:
             return None
-        return float(chosen[0]), float(frame.frequencies[peaks[0]]), int(HARMONICS[harmonics[0]])
+        return float(chosen[0])

@@ -1,4 +1,4 @@
-"""Plot water level and rate history from the emitted estimates."""
+"""Plot water level and rate over time."""
 
 from pathlib import Path
 
@@ -27,7 +27,7 @@ def save_plot(rows, output_path):
     if not np.any(np.isfinite(levels)):
         axes[0].text(.5, .5, "No available estimate", transform=axes[0].transAxes, ha="center")
 
-    # Inputs arrive only when a model updates. Break the line across long gaps.
+    # Leave gaps where no new rate is available.
     input_times, input_rates = [], []
     for t, rate in zip(times, inputs):
         if np.isfinite(rate):
