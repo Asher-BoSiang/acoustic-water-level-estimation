@@ -63,30 +63,6 @@ class OnlineWaterLevelEstimator:
     def __init__(self, sample_rate: int, config: Config | None=None):
         self.config = config or Config()
         c = self.config
-        if sample_rate < 8000:
-            raise ValueError('Sample rate must be at least 8000 Hz.')
-        if c.frame_size < 16 or not 0 < c.hop_size <= c.frame_size:
-            raise ValueError('Require frame_size >= 16 and 0 < hop_size <= frame_size.')
-        if not 0 < c.min_frequency < min(c.max_frequency, sample_rate / 2):
-            raise ValueError('Frequency limits must overlap the available spectrum.')
-        if c.calibration_s <= 0 or c.history_s < c.calibration_s:
-            raise ValueError('Require history_s >= calibration_s > 0.')
-        if not all((np.isfinite(level) and level <= 0 for level in (c.activity_dbfs, c.tracking_dbfs))):
-            raise ValueError('Activity thresholds must be finite and at most 0 dBFS.')
-        if not np.isfinite(c.background_s) or c.background_s < 0:
-            raise ValueError('Background duration must be finite and nonnegative.')
-        if 0 < c.background_s < (c.frame_size + 2 * c.hop_size) / sample_rate:
-            raise ValueError('Background duration must cover at least three analysis frames, or be zero.')
-        if not np.isfinite(c.background_margin_db) or c.background_margin_db <= 0:
-            raise ValueError('Background margin must be finite and positive.')
-        if not 1 <= c.max_hypotheses <= 8:
-            raise ValueError('Use between one and eight hypotheses.')
-        if not 0 < c.model_update_gain <= 1 or c.confirmation_s <= 0:
-            raise ValueError('Require 0 < model_update_gain <= 1 and confirmation_s > 0.')
-        if c.fit_interval_s <= 0 or c.stale_model_s < c.fit_interval_s:
-            raise ValueError('Require stale_model_s >= fit_interval_s > 0.')
-        if not np.isfinite(c.background_seed_s) or c.background_seed_s < (c.frame_size + 2 * c.hop_size) / sample_rate:
-            raise ValueError('Automatic background seed must cover at least three frames.')
         self.background_end = c.background_seed_s if c.auto_onset else c.background_s
         self.onset_detected = None
         self.last_active = None
@@ -116,8 +92,6 @@ class OnlineWaterLevelEstimator:
     def process(self, samples: np.ndarray) -> list[Estimate]:
         """Process any block size; never pad or flush using future samples."""
         samples = np.asarray(samples, dtype=np.float64)
-        if samples.ndim != 1 or not np.all(np.isfinite(samples)):
-            raise ValueError('Provide finite, one-dimensional mono PCM samples.')
         self.buffer = np.concatenate((self.buffer, samples))
         estimates = []
         c = self.config
@@ -130,7 +104,7 @@ class OnlineWaterLevelEstimator:
                 self.pool_fit_time = self.last_fit_time
                 recent = [f for f in self.history if f.time_s >= end_time - 0.3]
                 band = (self.frequencies >= c.min_frequency) & (self.frequencies <= c.max_frequency)
-                power = np.maximum(self.spectrum[band] ** 2, 1e-24) if self.spectrum is not None else np.ones(1)
+                power = np.maximum(self.spectrum[band] ** 2, 1e-24)
                 flatness = np.exp(np.mean(np.log(power))) / np.mean(power)
                 if recent and flatness < 0.6:
                     data = observations(recent, self.onset)

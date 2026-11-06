@@ -1,5 +1,3 @@
-"""Change AUDIO_FILENAME, then run this file."""
-
 from pathlib import Path
 import time
 import soundfile as sf

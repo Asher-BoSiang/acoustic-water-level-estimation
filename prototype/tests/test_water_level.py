@@ -150,10 +150,6 @@ def test_quiet_background_does_not_trigger_early_calibration():
     assert any(row.status == "Tracking" for row in rows)
 
 
-@pytest.mark.parametrize("samples", [np.array([np.nan]), np.array([np.inf]), np.zeros((8, 2))])
-def test_invalid_pcm_is_rejected(samples):
-    with pytest.raises(ValueError, match="finite, one-dimensional"):
-        OnlineWaterLevelEstimator(SAMPLE_RATE).process(samples)
 
 
 def machinery_noise(duration):
@@ -229,9 +225,3 @@ def test_short_recording_does_not_complete_background_learning():
     assert rows and all(r.status == "Background" for r in rows)
     assert estimator.background_power is None
     assert estimator.model is None
-
-
-@pytest.mark.parametrize("duration", [-1, float("nan"), float("inf"), 0.01])
-def test_invalid_background_duration_is_rejected(duration):
-    with pytest.raises(ValueError, match="Background duration"):
-        OnlineWaterLevelEstimator(SAMPLE_RATE, Config(stable_rate=False, background_s=duration))

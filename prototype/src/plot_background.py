@@ -15,8 +15,6 @@ def run():
     config = Config(auto_onset=settings.AUTO_ONSET, background_s=settings.BACKGROUND_SECONDS,
                     background_margin_db=settings.BACKGROUND_MARGIN_DB,
                     tracking_dbfs=settings.TRACKING_THRESHOLD_DBFS)
-    if not config.auto_onset and config.background_s <= 0:
-        raise ValueError("Set BACKGROUND_SECONDS to a background-only interval before plotting.")
     times, before, after, gated = [], [], [], []
     with sf.SoundFile(path) as audio:
         estimator = OnlineWaterLevelEstimator(audio.samplerate, config)
@@ -36,8 +34,6 @@ def run():
                     before.append(power.copy())
                     after.append(residual)
                     gated.append(np.where(keep, residual, 0))
-    if estimator.background_power is None:
-        raise ValueError("Recording does not extend beyond the background learning interval.")
     # Fixed FFT normalization: common dB scale, never normalize panels individually.
     scale = 2 / (config.frame_size * np.sum(estimator.window ** 2))
     def db(power):
