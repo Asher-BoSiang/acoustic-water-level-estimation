@@ -1,3 +1,4 @@
+#main:audio,cotrol
 from pathlib import Path
 import time
 import soundfile as sf
@@ -6,7 +7,7 @@ from water_level import Config, OnlineWaterLevelEstimator
 from plot_estimates import save_plot
 
 AUDIO_DIRECTORY = Path(__file__).resolve().parents[1] / "audio"
-AUDIO_FILENAME = "watersound2.wav"
+AUDIO_FILENAME = "watersound2.wav" # choose which audio we test
 OUTPUT_DIRECTORY = Path(__file__).resolve().parents[1] / "output"
 REALTIME = True
 PRINT_INTERVAL_SECONDS = 0.5
@@ -29,12 +30,14 @@ def run():
             received += len(block)
             if REALTIME:
                 time.sleep(max(0, started + received/audio.samplerate - time.monotonic()))
+            #sends them to the estimator
             for row in estimator.process(block.mean(axis=1)):
                 rows.append(row)
                 if row.time_s >= next_print:
                     level = "--" if row.estimated_percent is None else f"{row.estimated_percent:.1f}%"
                     print(f"{row.time_s:.3f} s | {row.status} | {level}")
                     next_print += PRINT_INTERVAL_SECONDS
+    #save results for plotting
     save_plot(rows, OUTPUT_DIRECTORY / f"{Path(AUDIO_FILENAME).stem}_estimates.png")
     return rows
 

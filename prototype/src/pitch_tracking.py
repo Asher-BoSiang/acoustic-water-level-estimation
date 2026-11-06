@@ -1,3 +1,5 @@
+
+#linear regression to find a,b, calculate -b/a-> get percentage-> stable_rate.py smooth
 """Track several possible pitch lines."""
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ if TYPE_CHECKING:
     from water_level import Config
 
 
-HARMONICS = np.array([1.0, 3.0, 5.0])
+HARMONICS = np.array([1.0, 3.0, 5.0]) #f0,3f0,5f0
 HARMONIC_WEIGHTS = np.array([1.0, 0.8, 0.65])
 EQUIVALENT_SCALES = np.array([1 / 5, 1 / 3, 3 / 5, 1, 5 / 3, 3, 5])
 
@@ -33,6 +35,7 @@ class Model:
 
     @property
     def rate(self) -> float:
+        #k=b/a to calculate rate of change of frequency
         return -self.slope / self.intercept
 
     def frequency(self, elapsed: float) -> float:
@@ -141,6 +144,8 @@ def fit_candidate_models(frames: list[PitchFrame], onset: float, config: Config,
             valid = (scores > 0) & np.isfinite(chosen)
             if np.count_nonzero(valid) < 15:
                 break
+
+        # linear regression on the inverse frequencies,to find a,b
             b, a = np.polyfit(times[valid], 1 / chosen[valid], 1, w=np.sqrt(scores[valid]))
         else:
             scores, chosen = support(a, b, times, frequencies, strengths, config.match_tolerance)

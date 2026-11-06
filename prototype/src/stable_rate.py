@@ -1,3 +1,4 @@
+#smooth the rate -> rate*100% get percentage
 """Group similar rates and estimate the current level."""
 from collections import deque
 from dataclasses import replace
@@ -23,6 +24,7 @@ class StableRate:
             buckets = {}
             for t, rate, quality in cluster:
                 key = int((t + 1e-08) / 0.25)
+                #速率池的時間衰減權重 how we chage the weight of a sample based on how long ago it was received
                 weight = quality * np.exp(-(now - t) / 3.0)
                 if key not in buckets or weight > buckets[key][2]:
                     buckets[key] = (t, rate, weight)
@@ -60,6 +62,8 @@ class StableRate:
             else:
                 self.pending_rate = self.pending_since = None
             if selected:
+                #to smooth the rate, we use a weighted average of the old rate and the selected rate. The formula is r_new = 0.8 * r_old + 0.2 * r_selected. This helps to reduce sudden changes in the estimated rate and provides a more stable estimate over time.
+                #r_new = 0.8 * r_old + 0.2 * r_selected to smooth the rate
                 self.rate = selected[0] if self.rate is None else 0.8 * self.rate + 0.2 * selected[0]
                 self.selected_rate = selected[0]
                 self.last_support = now
@@ -67,7 +71,8 @@ class StableRate:
             if row.estimated_percent is not None:
                 return replace(row, status='Calibrating', estimated_percent=None)
             return row
-        percent = self.rate * (now - row.onset_s)
+        #final percent estimate based on the current rate and the time since the last onset. If the time since the last support is greater than the hold time or if the estimated percent is outside the range of 0 to 100, we return an 'Uncertain' status. Otherwise, we check if there is acoustic support for the current estimate and return a 'Tracking' or 'Predicted' status accordingly.
+        percent = self.rate * (now - row.onset_s) #%=r*delta t
         if now - self.last_support > self.hold_s or not 0 <= percent <= 100:
             return replace(row, status='Uncertain', estimated_percent=None, rate_percent_per_s=self.rate)
         acoustic_support = row.status == 'Tracking' and row.rate_percent_per_s is not None and (abs(row.rate_percent_per_s / self.rate - 1) <= 0.15)

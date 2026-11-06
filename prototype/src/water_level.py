@@ -11,34 +11,34 @@ from pitch_tracking import Model, MultiTrackTracker, PitchFrame, observations, s
 @dataclass(frozen=True)
 class Config:
     frame_size: int = 2048
-    hop_size: int = 512
+    hop_size: int = 512 #sample size of the blocks
     min_frequency: float = 300.0
     max_frequency: float = 8000.0
-    activity_dbfs: float = -45.0
-    tracking_dbfs: float = -60.0
-    auto_onset: bool = False
-    background_seed_s: float = 0.3
-    background_s: float = 1.0
-    background_margin_db: float = 3.0
-    onset_hold_s: float = 0.15
-    calibration_s: float = 1.5
-    history_s: float = 2.5
-    fit_interval_s: float = 0.25
-    match_tolerance: float = 0.06
-    minimum_coverage: float = 0.65
-    minimum_r_squared: float = 0.65
-    maximum_relative_error: float = 0.045
-    maximum_rate: float = 0.6
-    stable_rate: bool = True
-    stable_window_s: float = 8.0
-    prediction_hold_s: float = 3.0
-    max_hypotheses: int = 4
-    confirmation_s: float = 0.5
-    association_tolerance: float = 0.1
-    association_rate_tolerance: float = 0.25
-    model_update_gain: float = 0.35
-    switch_margin: float = 0.15
-    stale_model_s: float = 0.75
+    activity_dbfs: float = -45.0 # threshold for detecting activity
+    tracking_dbfs: float = -60.0 # threshold for tracking pitch
+    auto_onset: bool = False #  auto detect the onset of the pouring sound
+    background_seed_s: float = 0.3 # duration of the initial background segment
+    background_s: float = 1.0 # duration of the background segment
+    background_margin_db: float = 3.0 #origin-background> 3db : active
+    onset_hold_s: float = 0.15 # duration to background noise before onset is confirmed
+    calibration_s: float = 1.5 # after this start to estimate the model
+    history_s: float = 2.5 # duration of the history buffer
+    fit_interval_s: float = 0.25 # interval for fitting the model
+    match_tolerance: float = 0.06 #error <6% means match 
+    minimum_coverage: float = 0.65# >65% of history are support current model 
+    minimum_r_squared: float = 0.65 # >65% of variance is explained by the model
+    maximum_relative_error: float = 0.045 # maximum relative error allowed
+    maximum_rate: float = 0.6 # maximum rate for water level estimation
+    stable_rate: bool = True # whether to use a stable rate estimation
+    stable_window_s: float = 8.0 # duration of the stable rate window
+    prediction_hold_s: float = 3.0 # duration to hold the prediction after the last observation
+    max_hypotheses: int = 4 # maximum number of hypotheses to track
+    confirmation_s: float = 0.5 # duration to confirm a hypothesis
+    association_tolerance: float = 0.1 # tolerance for associating pitches
+    association_rate_tolerance: float = 0.25 # tolerance for associating rates
+    model_update_gain: float = 0.35 # gain for updating the model with new observations
+    switch_margin: float = 0.15 # margin for switching between hypotheses
+    stale_model_s: float = 0.75 # duration after which a model is considered stale if not updated
 
 @dataclass(frozen=True)
 class Estimate:
@@ -122,6 +122,7 @@ class OnlineWaterLevelEstimator:
 
     def _peaks(self, frame: np.ndarray, center_time: float) -> PitchFrame:
         c = self.config
+        #fft
         magnitude = np.abs(np.fft.rfft((frame - frame.mean()) * self.window))
         alpha = np.exp(-c.hop_size / self.sample_rate / 0.04)
         self.spectrum = magnitude if self.spectrum is None else alpha * self.spectrum + (1 - alpha) * magnitude
