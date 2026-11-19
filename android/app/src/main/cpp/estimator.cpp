@@ -9,6 +9,8 @@ namespace {
 constexpr double backgroundSeconds = 0.3;
 constexpr double backgroundMargin = 1.9952623149688795;  // 3 dB in power.
 constexpr double fitInterval = 0.25;
+constexpr double soundSpeed = 343.0;  // Meters per second.
+constexpr double endCorrectionFactor = 0.62;
 
 double quantile(std::vector<double> values, double fraction) {
     const double position = fraction * (values.size() - 1);
@@ -20,11 +22,12 @@ double quantile(std::vector<double> values, double fraction) {
 }
 }  // namespace
 
-Estimator::Estimator(int sampleRate)
+Estimator::Estimator(int sampleRate, double openingRadiusMeters)
     : sampleRate_(sampleRate),
       lowBin_(int(std::ceil(300.0 * frameSize / sampleRate))),
       highBin_(std::min(bins - 1, int(8000.0 * frameSize / sampleRate))),
-      smoothing_(std::exp(-double(hopSize) / sampleRate / 0.04)) {
+      smoothing_(std::exp(-double(hopSize) / sampleRate / 0.04)),
+      endCorrectionInverse_(4 * endCorrectionFactor * openingRadiusMeters / soundSpeed) {
     const double pi = std::acos(-1.0);
     for (int i = 0; i < frameSize; ++i) {
         window_[i] = 0.5 - 0.5 * std::cos(2 * pi * i / (frameSize - 1));
@@ -206,24 +209,27 @@ Estimate Estimator::analyze(double time) {
         tracker_.update(history_, onset_, time);
     }
     const Track* track = tracker_.active();
-    if (tracker_.ready() && track) {
-        model_ = track->model;
-        if (previousTrackId_ != track->id) recentInverse_.clear();
+    if (fitted && tracker_.ready() && track) {
+        const Model fundamental = fundamentalModel(track->model, history_, onset_);
+        if (!model_ || previousTrackId_ != track->id ||
+            std::abs(fundamental.intercept / model_->intercept - 1) > 0.25) recentInverse_.clear();
+        model_ = fundamental;
         previousTrackId_ = track->id;
     }
     row.status = Status::Calibrating;
     if (model_) {
-        row.rate = 100 * model_->rate();
-        const Match match = active && tracker_.ready() && track ?
-            support(track->model, peaks, onset_) : Match{};
+        const double rate = fillRate(*model_);
+        if (rate > 0) row.rate = rate;
+        const Match match = active && tracker_.ready() ? support(*model_, peaks, onset_) : Match{};
         if (match.score > 0) {
             row.pitch = match.pitch;
             recentInverse_.push_back(1 / match.pitch);
             if (recentInverse_.size() > 5) recentInverse_.pop_front();
             const double inverse = quantile({recentInverse_.begin(), recentInverse_.end()}, 0.5);
-            const double acoustic = 100 * (1 - inverse / model_->intercept);
-            const double percent = *row.rate * (time - onset_);
-            if (percent >= 0 && percent <= 100 && acoustic >= -5 && acoustic <= 105) {
+            const double emptyAir = model_->intercept - endCorrectionInverse_;
+            const double acoustic = emptyAir > 0 ? 100 * (model_->intercept - inverse) / emptyAir : -1;
+            const double percent = rate * (time - onset_);
+            if (rate > 0 && percent <= 100 && acoustic >= -5 && acoustic <= 105) {
                 row.status = Status::Tracking;
                 row.percent = percent;
             } else {
@@ -236,6 +242,12 @@ Estimate Estimator::analyze(double time) {
     }
     updateRate(row, fitted);
     return row;
+}
+
+double Estimator::fillRate(const Model& fundamental) const {
+    // Subtract the open-end length from the empty air column.
+    const double emptyAir = fundamental.intercept - endCorrectionInverse_;
+    return emptyAir > 0 ? -100 * fundamental.slope / emptyAir : 0;
 }
 
 void Estimator::updateRate(Estimate& row, bool fitted) {
@@ -254,9 +266,11 @@ void Estimator::updateRate(Estimate& row, bool fitted) {
                 total += score;
             }
             if (count == 0 || 2 * matches < count) continue;
+            const double rate = fillRate(fundamentalModel(track.model, history_, onset_));
+            if (rate <= 0 || rate * (row.time - onset_) > 100) continue;
             const double quality = track.model.coverage * std::max(0.0, track.model.rSquared) *
                                    std::min(1.0, total / count);
-            rates_.push_back({row.time, 100 * track.model.rate(), quality});
+            rates_.push_back({row.time, rate, quality});
             added = true;
         }
     }

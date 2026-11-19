@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -43,7 +44,7 @@ class Model:
         return 1 / inverse if inverse > 0 else float("nan")
 
 
-def observations(frames: list[PitchFrame], onset: float):
+def observations(frames: Collection[PitchFrame], onset: float):
     times = np.array([frame.time_s - onset for frame in frames])
     frequencies = np.full((len(frames), 8), np.nan)
     strengths = np.zeros_like(frequencies)
@@ -52,6 +53,27 @@ def observations(frames: list[PitchFrame], onset: float):
         frequencies[i, :n] = frame.frequencies
         strengths[i, :n] = frame.strengths
     return times, frequencies, strengths
+
+
+def fundamental_model(model: Model, times, frequencies, tolerance: float) -> Model:
+    """Resolve the fundamental before using an absolute frequency."""
+    inverse = model.intercept + model.slope * times
+    peaks = frequencies[:, :, None] * inverse[:, None, None] / HARMONICS
+    best = (0, 0)
+    best_scale = 1
+    for scale in (1, 3 / 5, 5 / 3, 1 / 3, 3, 1 / 5, 5):
+        seen = (np.abs(peaks * scale - 1) <= tolerance).any(axis=1)
+        pairs = np.count_nonzero(seen.sum(axis=1) >= 2)
+        direct = np.count_nonzero(seen[:, 0])
+        # A harmonic pair can be visible for only part of the pour.
+        if pairs < 4 or 4 * pairs < len(times):
+            pairs = 0
+        if 2 * direct < len(times):
+            direct = 0
+        if (pairs, direct) > best:
+            best = (pairs, direct)
+            best_scale = scale
+    return replace(model, intercept=model.intercept * best_scale, slope=model.slope * best_scale)
 
 
 def support(intercept, slope, times, frequencies, strengths, tolerance):
@@ -281,14 +303,15 @@ class MultiTrackTracker:
         if old_id is not None and old_id != self.active_id:
             self.ready = False
 
-    def observe(self, frame: PitchFrame, onset: float):
+    def observe(self, frame: PitchFrame, onset: float, model: Model | None = None):
         """Return the pitch if it matches."""
         active = self.active
         if not self.ready or active is None or not len(frame.frequencies):
             return None
+        model = model or active.model
         data = observations([frame], onset)
         scores, chosen = support(
-            active.model.intercept, active.model.slope, *data, self.config.match_tolerance)
+            model.intercept, model.slope, *data, self.config.match_tolerance)
         if scores[0] <= 0:
             return None
         return float(chosen[0])

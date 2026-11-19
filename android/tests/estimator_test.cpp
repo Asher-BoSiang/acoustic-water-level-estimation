@@ -7,6 +7,8 @@
 
 namespace {
 constexpr int sampleRate = 48000;
+constexpr double cupHeight = 0.12;
+constexpr double testRate = 0.10;
 const double pi = std::acos(-1.0);
 
 void check(bool condition, const char* message) {
@@ -15,23 +17,27 @@ void check(bool condition, const char* message) {
     std::exit(1);
 }
 
-std::vector<int16_t> signal(bool pouring) {
+std::vector<int16_t> signal(bool pouring, bool harmonic = true) {
     std::vector<int16_t> audio;
     double phase = 0;
     for (int i = 0; i < 9 * sampleRate; ++i) {
         const double time = double(i) / sampleRate;
         double value = 0.04 * std::sin(2 * pi * 350 * time);
         if (pouring && time >= 1 && time < 5) {
-            phase += 2 * pi * 700 / (1 - 0.1 * (time - 1)) / sampleRate;
-            value += 0.08 * std::sin(phase) + 0.15 * std::sin(3 * phase);
+            const double air = cupHeight * (1 - testRate * (time - 1));
+            const double pitch = 343.0 / (4 * (air + 0.031));
+            phase += 2 * pi * pitch / sampleRate;
+            value += 0.08 * std::sin(phase);
+            if (harmonic) value += 0.15 * std::sin(3 * phase);
         }
         audio.push_back(int16_t(std::round(value * 32768)));
     }
     return audio;
 }
 
-std::vector<Estimate> run(const std::vector<int16_t>& audio, size_t count) {
-    Estimator estimator(sampleRate);
+std::vector<Estimate> run(const std::vector<int16_t>& audio, size_t count,
+                          double radius = 0.05) {
+    Estimator estimator(sampleRate, radius);
     std::vector<Estimate> rows;
     for (size_t i = 0; i < count; ++i) {
         if (auto estimate = estimator.push(audio[i])) rows.push_back(*estimate);
@@ -70,6 +76,26 @@ int main() {
         }
     }
     check(tracked && predicted && expired, "Expected tracking, a short prediction, and expiry");
+
+    const auto tone = signal(true, false);
+    const size_t testEnd = 4 * sampleRate;
+    const Estimate corrected = run(tone, testEnd).back();
+    const Estimate uncorrected = run(tone, testEnd, 0).back();
+    check(corrected.rate && std::abs(*corrected.rate - 10) < 0.6,
+          "The fundamental alone should give the corrected rate");
+    check(uncorrected.rate && std::abs(*uncorrected.rate - 10 * cupHeight / (cupHeight + 0.031)) < 0.6,
+          "Zero radius should give the uncorrected rate");
+    check(corrected.percent && uncorrected.percent && *corrected.percent > *uncorrected.percent,
+          "The correction should increase the estimated fill");
+    const Estimate invalidCup = run(tone, testEnd, 1).back();
+    check(invalidCup.status == Status::Uncertain && !invalidCup.percent && !invalidCup.rate,
+          "A nonpositive empty air column should not produce a fill or rate");
+
+    std::deque<PitchFrame> oddHarmonics(12, PitchFrame{1, {{1800, 1}}});
+    for (size_t i = 0; i < 4; ++i) oddHarmonics[i].peaks.push_back({3000, 0.7});
+    const Model fundamental = fundamentalModel({1.0 / 1800, -0.00001}, oddHarmonics, 1);
+    check(std::abs(1 / fundamental.intercept - 600) < 1e-8,
+          "The third and fifth harmonics should resolve the fundamental");
 
     const size_t cut = 4 * sampleRate + 181;
     const auto prefix = run(audio, cut);

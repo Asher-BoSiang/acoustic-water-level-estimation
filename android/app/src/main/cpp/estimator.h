@@ -19,7 +19,7 @@ struct Estimate {
 
 class Estimator {
 public:
-    explicit Estimator(int sampleRate);
+    explicit Estimator(int sampleRate, double openingRadiusMeters = 0.05);
     std::optional<Estimate> push(int16_t sample);
 
 private:
@@ -38,6 +38,7 @@ private:
     PitchFrame findPeaks(const Spectrum& magnitude, double time);
     Estimate analyze(double time);
     void remember(PitchFrame frame);
+    double fillRate(const Model& fundamental) const;
     void updateRate(Estimate& row, bool fitted);
     void selectRate(double now);
 
@@ -45,6 +46,7 @@ private:
     int lowBin_;
     int highBin_;
     double smoothing_;
+    double endCorrectionInverse_;
     double windowEnergy_ = 0;
     std::array<double, frameSize> window_{};
     std::array<std::complex<double>, frameSize / 2> roots_{};

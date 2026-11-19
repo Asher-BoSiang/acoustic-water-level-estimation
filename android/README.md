@@ -12,6 +12,12 @@ Use an empty container at the start. The fill and rate are acoustic estimates. W
 
 The app uses mono PCM at 48 kHz. Android handles capture and the text display. The C++ code runs the FFT, spectral background subtraction, pitch tracking, and rate smoothing on samples received so far. The app does not save or transmit the audio.
 
+For an initially empty cylindrical cup, the app assumes a 5 cm opening radius.
+It subtracts the 3.1 cm open-end correction from the fitted empty air column
+before computing the fill rate. This follows Eq. (2) in
+[The Sound of Water](https://arxiv.org/abs/2411.11222v2).
+The calculation uses the tracked fundamental frequency and assumes a steady pour.
+
 ## Build and test
 
 From this directory, build the ARM64 debug APK with `./gradlew assembleDebug`. The output is `app/build/outputs/apk/debug/app-debug.apk`.

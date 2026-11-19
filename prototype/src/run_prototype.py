@@ -15,6 +15,7 @@ AUTO_ONSET = True
 BACKGROUND_SECONDS = 1.0
 BACKGROUND_MARGIN_DB = 3.0
 TRACKING_THRESHOLD_DBFS = -60.0
+OPENING_RADIUS_M = Config.opening_radius_m  # Set to 0 to skip the end correction.
 
 
 def run():
@@ -22,7 +23,8 @@ def run():
     with sf.SoundFile(AUDIO_DIRECTORY / AUDIO_FILENAME) as audio:
         estimator = OnlineWaterLevelEstimator(audio.samplerate, Config(
             auto_onset=AUTO_ONSET, background_s=BACKGROUND_SECONDS,
-            background_margin_db=BACKGROUND_MARGIN_DB, tracking_dbfs=TRACKING_THRESHOLD_DBFS))
+            background_margin_db=BACKGROUND_MARGIN_DB, tracking_dbfs=TRACKING_THRESHOLD_DBFS,
+            opening_radius_m=OPENING_RADIUS_M))
         started = time.monotonic()
         received = 0
         next_print = 0
@@ -34,7 +36,7 @@ def run():
             for row in estimator.process(block.mean(axis=1)):
                 rows.append(row)
                 if row.time_s >= next_print:
-                    level = "--" if row.estimated_percent is None else f"{row.estimated_percent:.1f}%"
+                    level = "--" if row.estimated_percent is None else f"approx. {row.estimated_percent:.1f}%"
                     print(f"{row.time_s:.3f} s | {row.status} | {level}")
                     next_print += PRINT_INTERVAL_SECONDS
     #save results for plotting

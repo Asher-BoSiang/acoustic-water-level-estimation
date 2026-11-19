@@ -8,13 +8,16 @@ from water_level import Config, OnlineWaterLevelEstimator
 
 
 SAMPLE_RATE = 16000
+END_CORRECTION_M = 0.031
+EFFECTIVE_HEIGHT_M = 343 / (4 * 700)
+CUP_HEIGHT_M = EFFECTIVE_HEIGHT_M - END_CORRECTION_M
 
 
 def synthetic_pour(duration=6.0, onset=0.5, rate=0.1, harmonic=False):
     """Generate an ideal empty-start resonance with a known linear fill rate."""
     times = np.arange(round(duration * SAMPLE_RATE)) / SAMPLE_RATE
     elapsed = np.maximum(times - onset, 0)
-    frequency = 700 / (1 - rate * elapsed)
+    frequency = 343 / (4 * (CUP_HEIGHT_M * (1 - rate * elapsed) + END_CORRECTION_M))
     phase = 2 * np.pi * np.cumsum(frequency) / SAMPLE_RATE
     signal = 0.12 * np.sin(phase)
     if harmonic:
@@ -46,6 +49,27 @@ def test_known_initial_rate_and_fill(harmonic):
         expected = 10 * (row.time_s - 0.5)
         assert row.estimated_percent == pytest.approx(expected, abs=2)
     assert all(row.rate_percent_per_s == pytest.approx(10, abs=0.6) for row in valid)
+
+
+@pytest.mark.parametrize("radius, expected_rate", [
+    (0.05, 10),
+    (0, 10 * CUP_HEIGHT_M / EFFECTIVE_HEIGHT_M),
+    (1, None),
+])
+def test_opening_radius_changes_the_rate_pool_and_fill(radius, expected_rate):
+    config = Config(auto_onset=True, opening_radius_m=radius)
+    _, rows = process_blocks(synthetic_pour(harmonic=True), config=config)
+    valid = [row for row in rows if row.estimated_percent is not None]
+    inputs = [row.pool_input_rate_percent_per_s for row in rows if row.pool_input_rate_percent_per_s is not None]
+    if expected_rate is None:
+        assert not valid and not inputs
+        assert rows[-1].status == "Uncertain"
+        assert rows[-1].rate_percent_per_s is None
+        return
+    assert valid and inputs
+    assert inputs[-1] == pytest.approx(expected_rate, abs=0.6)
+    assert valid[-1].rate_percent_per_s == pytest.approx(expected_rate, abs=0.6)
+    assert valid[-1].estimated_percent == pytest.approx(expected_rate * (valid[-1].time_s - 0.5), abs=2)
 
 
 def test_no_backfill_before_calibration():
@@ -107,7 +131,7 @@ def test_silence_after_calibration_withholds_prediction():
 def test_abrupt_pitch_change_is_not_silently_extrapolated():
     samples = synthetic_pour()
     tail_time = np.arange(2 * SAMPLE_RATE) / SAMPLE_RATE
-    samples[4 * SAMPLE_RATE:] = 0.12 * np.sin(2 * np.pi * 3000 * tail_time)
+    samples[4 * SAMPLE_RATE:] = 0.12 * np.sin(2 * np.pi * 1800 * tail_time)
     _, rows = process_blocks(samples)
     assert any(row.status == "Tracking" for row in rows)
     assert all(row.status in {"Uncertain", "Recalibrating"} and row.estimated_percent is None

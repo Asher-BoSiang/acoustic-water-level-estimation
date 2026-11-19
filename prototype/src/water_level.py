@@ -6,7 +6,10 @@ import numpy as np
 from scipy.signal import find_peaks
 from scipy.ndimage import median_filter
 from stable_rate import StableRate
-from pitch_tracking import Model, MultiTrackTracker, PitchFrame, observations, support
+from pitch_tracking import Model, MultiTrackTracker, PitchFrame, fundamental_model, observations, support
+
+SOUND_SPEED = 343.0
+END_CORRECTION_FACTOR = 0.62
 
 @dataclass(frozen=True)
 class Config:
@@ -39,6 +42,7 @@ class Config:
     model_update_gain: float = 0.35 # gain for updating the model with new observations
     switch_margin: float = 0.15 # margin for switching between hypotheses
     stale_model_s: float = 0.75 # duration after which a model is considered stale if not updated
+    opening_radius_m: float = 0.05
 
 @dataclass(frozen=True)
 class Estimate:
@@ -57,6 +61,7 @@ class OnlineWaterLevelEstimator:
     def __init__(self, sample_rate: int, config: Config | None=None):
         self.config = config or Config()
         c = self.config
+        self.end_correction_inverse = 4 * END_CORRECTION_FACTOR * c.opening_radius_m / SOUND_SPEED
         self.background_end = c.background_seed_s if c.auto_onset else c.background_s
         self.onset_detected = None
         self.last_active = None
@@ -102,13 +107,18 @@ class OnlineWaterLevelEstimator:
                 flatness = np.exp(np.mean(np.log(power))) / np.mean(power)
                 if recent and flatness < 0.6:
                     data = observations(recent, self.onset)
+                    history_times, history_peaks, _ = observations(self.history, self.onset)
                     for track in self.tracker.tracks:
                         if track.validated_s < c.confirmation_s or end_time - track.last_fit > c.fit_interval_s:
                             continue
                         scores, _ = support(track.model.intercept, track.model.slope, *data, c.match_tolerance)
                         if np.mean(scores > 0) >= 0.5:
+                            model = fundamental_model(track.model, history_times, history_peaks, c.match_tolerance)
+                            rate = self._fill_rate(model)
+                            if rate is None or rate * (end_time - self.onset) > 100:
+                                continue
                             quality = track.model.coverage * max(0, track.model.r_squared) * min(1, float(scores.mean()))
-                            candidates.append((100 * track.model.rate, quality))
+                            candidates.append((rate, quality))
             result = self.rate_filter.process(row, candidates) if c.stable_rate else row
             if candidates:
                 ordered = sorted(candidates, key=lambda candidate: candidate[0])
@@ -202,38 +212,50 @@ class OnlineWaterLevelEstimator:
             if self.onset is None:
                 return Estimate(end_time, 'Waiting')
         self._remember(peaks if active else PitchFrame(center_time, np.empty(0), np.empty(0)))
-        if end_time - self.onset >= c.calibration_s and end_time - self.last_fit_time >= c.fit_interval_s:
+        fitted = end_time - self.onset >= c.calibration_s and end_time - self.last_fit_time >= c.fit_interval_s
+        if fitted:
             self.last_fit_time = end_time
             self.tracker.update(list(self.history), self.onset, end_time)
         track = self.tracker.active
-        if self.tracker.ready and track is not None:
-            self.model = track.model
-            if self.previous_track_id != track.identifier:
+        if fitted and self.tracker.ready and track is not None:
+            times, frequencies, _ = observations(self.history, self.onset)
+            model = fundamental_model(track.model, times, frequencies, c.match_tolerance)
+            if (self.model is None or self.previous_track_id != track.identifier or
+                    abs(model.intercept / self.model.intercept - 1) > 0.25):
                 self.pitch_history.clear()
-                self.previous_track_id = track.identifier
+            self.model = model
+            self.previous_track_id = track.identifier
             if self.calibration_time is None:
                 self.calibration_time = end_time
         if self.model is None:
             return Estimate(end_time, 'Calibrating', onset_s=self.onset)
         model = self.model
-        metadata = dict(rate_percent_per_s=100 * model.rate, onset_s=self.onset, calibration_time_s=self.calibration_time)
+        rate = self._fill_rate(model)
+        metadata = dict(rate_percent_per_s=rate, onset_s=self.onset, calibration_time_s=self.calibration_time)
         if not active or not len(peaks.frequencies):
             self.pitch_history.clear()
             return Estimate(end_time, 'Uncertain', **metadata)
         if not self.tracker.ready:
             self.pitch_history.clear()
             return Estimate(end_time, 'Recalibrating', **metadata)
-        pitch = self.tracker.observe(peaks, self.onset)
+        pitch = self.tracker.observe(peaks, self.onset, model)
         if pitch is None:
             self.pitch_history.clear()
             return Estimate(end_time, 'Uncertain', **metadata)
         self.pitch_history.append(1 / pitch)
+        if rate is None:
+            return Estimate(end_time, 'Uncertain', pitch_hz=pitch, **metadata)
         inverse = float(np.median(self.pitch_history))
-        percent = 100 * model.rate * (end_time - self.onset)
-        acoustic = 100 * (1 - inverse / model.intercept)
+        percent = rate * (end_time - self.onset)
+        acoustic = 100 * (model.intercept - inverse) / (model.intercept - self.end_correction_inverse)
         if not 0 <= percent <= 100 or not -5 <= acoustic <= 105:
             return Estimate(end_time, 'Uncertain', pitch_hz=pitch, **metadata)
         return Estimate(end_time, 'Tracking', estimated_percent=float(percent), pitch_hz=pitch, **metadata)
+
+    def _fill_rate(self, model: Model) -> float | None:
+        # Subtract the open-end length from the empty air column.
+        empty_air = model.intercept - self.end_correction_inverse
+        return float(-100 * model.slope / empty_air) if empty_air > 0 else None
 
     def _remember(self, peaks: PitchFrame) -> None:
         if peaks.time_s - self.last_history_time >= 0.04:

@@ -22,5 +22,5 @@ def test_runner_reads_audio_and_only_saves_plot(tmp_path, monkeypatch, capsys):
     assert rows[-1].time_s <= len(samples) / SAMPLE_RATE
     assert source.read_bytes() == original
     assert [p.name for p in output.iterdir()] == ["test_estimates.png"]
-    assert "Tracking" in capsys.readouterr().out
+    assert "Tracking | approx." in capsys.readouterr().out
     assert sleeps and all(t >= 0 for t in sleeps)

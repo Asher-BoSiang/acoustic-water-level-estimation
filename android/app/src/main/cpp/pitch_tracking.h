@@ -31,6 +31,7 @@ struct Match {
 
 Match support(const Model& model, const PitchFrame& frame, double onset,
               bool limitBand = false);
+Model fundamentalModel(Model model, const std::deque<PitchFrame>& frames, double onset);
 
 struct Track {
     int id;

@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from pitch_tracking import MultiTrackTracker, PitchFrame, fit_candidate_models
+from pitch_tracking import Model, MultiTrackTracker, PitchFrame, fit_candidate_models, fundamental_model, observations
 from water_level import Config
 
 
@@ -35,6 +35,13 @@ def test_competing_rates_are_retained():
     models = fit_candidate_models(frames, 0, Config())
     assert any(m.rate == pytest.approx(0.05, abs=0.002) for m in models)
     assert any(m.rate == pytest.approx(0.1, abs=0.002) for m in models)
+
+
+def test_intermittent_odd_harmonics_resolve_fundamental():
+    frames = [frame(1, (0, 0), (600, 600), (3, 5))] * 4 + [frame(1, (0,), (600,), (3,))] * 8
+    times, frequencies, _ = observations(frames, 1)
+    model = fundamental_model(Model(1 / 1800, -0.00001, 1, 1), times, frequencies, 0.06)
+    assert model.frequency(0) == pytest.approx(600)
 
 
 def test_old_observations_cannot_confirm_a_model():

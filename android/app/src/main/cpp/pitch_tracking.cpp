@@ -9,6 +9,7 @@
 namespace {
 constexpr std::array<double, 3> harmonics{1, 3, 5};
 constexpr std::array<double, 3> weights{1, 0.8, 0.65};
+constexpr std::array<double, 7> harmonicScales{1, 3.0/5, 5.0/3, 1.0/3, 3, 1.0/5, 5};
 constexpr double tolerance = 0.06;
 
 bool inBand(double hz) {
@@ -24,10 +25,8 @@ std::optional<Model> align(Model candidate, const Model& reference, double elaps
     const double referenceInverse = reference.inverse(elapsed);
     if (candidateInverse <= 0 || referenceInverse <= 0) return {};
     const double ratio = referenceInverse / candidateInverse;
-    constexpr std::array<double, 7> scales{1.0/5, 1.0/3, 3.0/5, 1, 5.0/3, 3, 5};
-    const double scale = *std::min_element(scales.begin(), scales.end(), [ratio](double a, double b) {
-        return std::abs(std::log(ratio / a)) < std::abs(std::log(ratio / b));
-    });
+    const double scale = *std::min_element(harmonicScales.begin(), harmonicScales.end(),
+        [ratio](double a, double b) { return std::abs(std::log(ratio / a)) < std::abs(std::log(ratio / b)); });
     if (std::abs(ratio / scale - 1) > 0.1 ||
         std::abs(candidate.rate() / reference.rate() - 1) > 0.25) return {};
     candidate.intercept *= scale;
@@ -211,6 +210,37 @@ Match support(const Model& model, const PitchFrame& frame, double onset, bool li
     }
     match.score += 0.15 * (scores[0] + scores[1] + scores[2] - match.score);
     return match;
+}
+
+Model fundamentalModel(Model model, const std::deque<PitchFrame>& frames, double onset) {
+    double bestScale = 1;
+    size_t bestPairs = 0, bestDirect = 0;
+    for (double scale : harmonicScales) {
+        size_t pairs = 0, direct = 0;
+        for (const PitchFrame& frame : frames) {
+            const double inverse = model.inverse(frame.time - onset) * scale;
+            if (inverse <= 0) continue;
+            std::array<bool, harmonics.size()> seen{};
+            for (const Peak& peak : frame.peaks) {
+                for (size_t h = 0; h < harmonics.size(); ++h) {
+                    if (std::abs(peak.hz * inverse / harmonics[h] - 1) <= tolerance) seen[h] = true;
+                }
+            }
+            pairs += std::count(seen.begin(), seen.end(), true) >= 2;
+            direct += seen[0];
+        }
+        // Harmonics can fade, so look for a pair across several frames.
+        if (pairs < 4 || 4 * pairs < frames.size()) pairs = 0;
+        if (2 * direct < frames.size()) direct = 0;
+        if (std::tie(pairs, direct) > std::tie(bestPairs, bestDirect)) {
+            bestScale = scale;
+            bestPairs = pairs;
+            bestDirect = direct;
+        }
+    }
+    model.intercept *= bestScale;
+    model.slope *= bestScale;
+    return model;
 }
 
 const Track* PitchTracker::active() const {
