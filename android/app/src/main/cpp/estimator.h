@@ -1,0 +1,79 @@
+#pragma once
+
+#include "pitch_tracking.h"
+
+#include <array>
+#include <complex>
+#include <cstdint>
+#include <optional>
+
+enum class Status { Background, Waiting, Calibrating, Tracking, Recalibrating, Predicted, Uncertain };
+
+struct Estimate {
+    double time = 0;
+    Status status = Status::Background;
+    std::optional<double> percent;
+    std::optional<double> pitch;
+    std::optional<double> rate;
+};
+
+class Estimator {
+public:
+    explicit Estimator(int sampleRate);
+    std::optional<Estimate> push(int16_t sample);
+
+private:
+    static constexpr int frameSize = 2048;
+    static constexpr int hopSize = 512;
+    static constexpr int bins = frameSize / 2 + 1;
+    using Spectrum = std::array<double, bins>;
+
+    struct RateSample {
+        double time;
+        double rate;
+        double weight;
+    };
+
+    Spectrum fft() const;
+    PitchFrame findPeaks(const Spectrum& magnitude, double time);
+    Estimate analyze(double time);
+    void remember(PitchFrame frame);
+    void updateRate(Estimate& row, bool fitted);
+    void selectRate(double now);
+
+    int sampleRate_;
+    int lowBin_;
+    int highBin_;
+    double smoothing_;
+    double windowEnergy_ = 0;
+    std::array<double, frameSize> window_{};
+    std::array<std::complex<double>, frameSize / 2> roots_{};
+    std::array<int, frameSize> reversed_{};
+    std::array<double, frameSize> frame_{};
+    int filled_ = 0;
+    int64_t samples_ = 0;
+    std::vector<Spectrum> backgroundFrames_;
+    Spectrum background_{};
+    Spectrum smoothed_{};
+    bool backgroundReady_ = false;
+    bool firstSpectrum_ = true;
+    double excessDb_ = -240;
+    double flatness_ = 1;
+    double onset_ = -1;
+    double activityStart_ = -1;
+    double activitySince_ = -1;
+    double lastActive_ = -1;
+    double lastFit_ = -1;
+    double lastHistory_ = -1;
+    std::deque<PitchFrame> history_;
+    std::deque<double> recentInverse_;
+    int previousTrackId_ = 0;
+    PitchTracker tracker_;
+    std::optional<Model> model_;
+    std::deque<RateSample> rates_;
+    double rate_ = 0;
+    double selectedRate_ = 0;
+    double lastSupport_ = -1;
+    double pendingRate_ = 0;
+    double pendingSince_ = -1;
+};

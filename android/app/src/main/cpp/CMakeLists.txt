@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.22)
+project(water_level LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(ANDROID)
+    add_library(water_level SHARED estimator.cpp pitch_tracking.cpp microphone_jni.cpp)
+    # Keep live audio processing fast in the demo APK.
+    target_compile_options(water_level PRIVATE -O2)
+else()
+    enable_testing()
+    add_executable(estimator_test estimator.cpp pitch_tracking.cpp ../../../../tests/estimator_test.cpp)
+    target_include_directories(estimator_test PRIVATE .)
+    add_test(NAME estimator_test COMMAND estimator_test)
+endif()
