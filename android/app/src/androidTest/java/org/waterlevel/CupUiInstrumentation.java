@@ -1,0 +1,121 @@
+package org.waterlevel;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.Instrumentation;
+import android.content.ComponentName;
+import android.content.Intent;
+import android.graphics.Bitmap;
+import android.os.Bundle;
+import android.os.SystemClock;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.TextView;
+import org.json.JSONObject;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.RandomAccessFile;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.file.Files;
+import java.util.List;
+
+/** UI fixtures are simulated. Live capture is exercised separately from fixtures. */
+public final class CupUiInstrumentation extends Instrumentation {
+    private Activity activity;
+    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private View find(View v,String label){
+        if(label.contentEquals(v.getContentDescription()==null?"":v.getContentDescription())||
+            v instanceof TextView&&label.contentEquals(((TextView)v).getText()))return v;
+        if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
+            View found=find(((ViewGroup)v).getChildAt(i),label);if(found!=null)return found;
+        }
+        return null;
+    }
+    private View find(String label){return find(activity.getWindow().getDecorView(),label);}
+    private void tap(String label){
+        runOnMainSync(()->{View v=find(label);if(v==null||!v.performClick())throw new AssertionError("Missing action: "+label);});
+        waitForIdleSync();
+    }
+    private Object field(String name)throws Exception{
+        Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(activity);
+    }
+    private void call(String name,Class<?>[] types,Object... args)throws Exception{
+        Method m=MainActivity.class.getDeclaredMethod(name,types);m.setAccessible(true);
+        runOnMainSync(()->{try{m.invoke(activity,args);}catch(Exception e){throw new RuntimeException(e);}});waitForIdleSync();
+    }
+    private void fixture(double percent,boolean event,double height,double bottom)throws Exception{
+        call("showResult",new Class<?>[]{double[].class},(Object)new double[]{3,8.5,percent,8.4,1100,event?1:0,height,bottom});
+    }
+    private void screenshot(String name)throws Exception{
+        waitForIdleSync();SystemClock.sleep(180);
+        Bitmap image=getUiAutomation().takeScreenshot();if(image==null)throw new AssertionError("No screenshot");
+        File folder=new File(getTargetContext().getExternalFilesDir(null),"ui-test");folder.mkdirs();
+        try(FileOutputStream f=new FileOutputStream(new File(folder,name+".png"))){image.compress(Bitmap.CompressFormat.PNG,100,f);}
+        image.recycle();
+    }
+    private void checkLog()throws Exception{
+        File folder;
+        try(TrialLog log=new TrialLog(getTargetContext(),1,48000)){
+            folder=log.folder();log.audio(new short[512],512);
+            log.estimate(new double[]{3,.5,72,8,1000,0,.8,.63},.2);
+            log.estimate(new double[]{3,.6,90,8,1200,1,.94,.63},.3);
+            log.estimate(new double[]{5,.7,91,8,1200,1,.95,.63},.2);
+            log.endReason="instrumented_fixture";
+        }
+        try(RandomAccessFile wav=new RandomAccessFile(new File(folder,"audio.wav"),"r")){
+            if(wav.length()!=44+1024)throw new AssertionError("WAV size is wrong");
+            wav.seek(40);int bytes=wav.readUnsignedByte()|(wav.readUnsignedByte()<<8)|(wav.readUnsignedByte()<<16)|(wav.readUnsignedByte()<<24);
+            if(bytes!=1024)throw new AssertionError("WAV header not finalized");
+        }
+        List<String> lines=Files.readAllLines(new File(folder,"estimates.csv").toPath());
+        if(lines.size()!=4||!lines.get(2).split(",")[5].equals("1")||!lines.get(3).split(",")[5].equals("0"))
+            throw new AssertionError("CSV must log one completion event");
+        JSONObject meta=new JSONObject(new String(Files.readAllBytes(new File(folder,"metadata.json").toPath()),java.nio.charset.StandardCharsets.UTF_8));
+        if(meta.getInt("sample_count")!=512)throw new AssertionError("Metadata sample count");
+    }
+    @Override public void onStart(){
+        Bundle result=new Bundle();
+        try{
+            getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),Manifest.permission.RECORD_AUDIO);
+            activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(getTargetContext(),MainActivity.class)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            waitForIdleSync();
+            if(find("Start")==null||find("Start").isEnabled())throw new AssertionError("Select a cup before starting");
+            screenshot("01-selection");
+            tap("Select Tapered");tap("Start");
+            if(find("Restart")==null)throw new AssertionError("Missing Restart");
+            // Stop live fixture updates without leaving the measurement screen.
+            call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
+            fixture(72,false,.8,.63);SystemClock.sleep(200);
+            if(!((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Percentage missing");
+            screenshot("02-tapered-72");
+            tap("Restart");
+            if(((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Restart kept old result");
+            call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
+            fixture(90,true,.94,.63);
+            if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Missing success state");
+            SystemClock.sleep(160+SuccessView.ANIMATION_MS+100);waitForIdleSync();
+            if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Returned before the one-second hold");
+            if(find("Restart")!=null||find("Start")!=null||find("FULL")!=null)throw new AssertionError("Success should have no label/action button");
+            screenshot("03-checkmark");
+            SystemClock.sleep(1050);waitForIdleSync();
+            if(!field("screen").toString().equals("HOME"))throw new AssertionError("Did not return home");
+            tap("Select Cylinder");tap("Start");
+            call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
+            fixture(72,false,.72,1);SystemClock.sleep(200);screenshot("04-cylinder-72");
+            fixture(Double.NaN,false,Double.NaN,1);
+            if(!((CupView)field("cup")).getContentDescription().toString().contains("unavailable"))throw new AssertionError("Missing uncertainty state");
+            tap("Home");
+            if(!field("screen").toString().equals("HOME"))throw new AssertionError("Home navigation failed");
+            tap("Select Tapered");tap("Start");
+            call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");fixture(90,true,.94,.63);
+            SystemClock.sleep(250);tap("Home");tap("Select Cylinder");tap("Start");
+            SystemClock.sleep(2200);
+            if(!field("screen").toString().equals("MEASURING"))throw new AssertionError("Old success callback interrupted new trial");
+            tap("Home");
+            checkLog();
+            result.putString("stream","PASS: selection, Restart, Home, check animation + one-second hold, auto return, stale callback cancellation, uncertainty, WAV/CSV/metadata. Screenshots use simulated percentages.");
+            finish(Activity.RESULT_OK,result);
+        }catch(Throwable e){result.putString("stream","FAIL: "+e.toString());finish(Activity.RESULT_CANCELED,result);}
+    }
+}

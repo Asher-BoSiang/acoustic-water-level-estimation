@@ -22,8 +22,9 @@ double quantile(std::vector<double> values, double fraction) {
 }
 }  // namespace
 
-Estimator::Estimator(int sampleRate, double openingRadiusMeters)
+Estimator::Estimator(int sampleRate, double openingRadiusMeters, bool vCup)
     : sampleRate_(sampleRate),
+      vCup_(vCup), vTracker_(openingRadiusMeters, 97),
       lowBin_(int(std::ceil(300.0 * frameSize / sampleRate))),
       highBin_(std::min(bins - 1, int(8000.0 * frameSize / sampleRate))),
       smoothing_(std::exp(-double(hopSize) / sampleRate / 0.04)),
@@ -139,6 +140,7 @@ void Estimator::remember(PitchFrame frame) {
 Estimate Estimator::analyze(double time) {
     Estimate row;
     row.time = time;
+    if (vCup_) row.bottomRadiusRatio = vTracker_.bottomRatio();
     const Spectrum magnitude = fft();
     if (!backgroundReady_) {
         if (time <= backgroundSeconds) {
@@ -168,6 +170,7 @@ Estimate Estimator::analyze(double time) {
 
     PitchFrame peaks = findPeaks(magnitude, time - double(frameSize / 2) / sampleRate_);
     const bool active = excessDb_ >= -60 && !peaks.peaks.empty();
+    if (vCup_) return analyzeVCup(time, peaks, active);
     if (active) row.pitch = peaks.peaks.front().hz;
     if (!model_) {
         if (active) lastActive_ = time;

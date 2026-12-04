@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pitch_tracking.h"
+#include "v_cup_model.h"
 
 #include <array>
 #include <complex>
@@ -15,11 +16,13 @@ struct Estimate {
     std::optional<double> percent;
     std::optional<double> pitch;
     std::optional<double> rate;
+    std::optional<double> waterHeightFraction;
+    double bottomRadiusRatio = 1;
 };
 
 class Estimator {
 public:
-    explicit Estimator(int sampleRate, double openingRadiusMeters = 0.05);
+    explicit Estimator(int sampleRate, double openingRadiusMeters = 0.05, bool vCup = false);
     std::optional<Estimate> push(int16_t sample);
 
 private:
@@ -37,12 +40,15 @@ private:
     Spectrum fft() const;
     PitchFrame findPeaks(const Spectrum& magnitude, double time);
     Estimate analyze(double time);
+    Estimate analyzeVCup(double time, const PitchFrame& peaks, bool active);
     void remember(PitchFrame frame);
     double fillRate(const Model& fundamental) const;
     void updateRate(Estimate& row, bool fitted);
     void selectRate(double now);
 
     int sampleRate_;
+    bool vCup_;
+    VCupTracker vTracker_;
     int lowBin_;
     int highBin_;
     double smoothing_;

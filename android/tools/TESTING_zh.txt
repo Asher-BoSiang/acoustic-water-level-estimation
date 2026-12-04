@@ -1,0 +1,52 @@
+平板測試
+
+1. 安裝新版 APK。選 Cylinder 或 Tapered，再按 Start。
+2. 先不要注水，等畫面顯示 Ready. You can start pouring. 再開始。
+3. Restart 會保存並結束上一輪，清空狀態，再開始新一輪；新一輪仍須從空杯開始。
+4. Home 圖示在最下方中央，會保存並停止錄音，回到選杯頁。
+5. 有效追蹤到 90% 時停止收音，杯子淡出，播放綠色圓環與勾勾；動畫結束後停留 1 秒，自動回到主畫面。
+   看到成功動畫開始就停止注水，不要等它返回首頁才停止。
+
+每輪會自動保存 audio.wav、estimates.csv、metadata.json。資料只存在平板，沒有上傳。
+安裝 APK 或看見動畫，不等於已驗證水量誤差。Tapered 目前仍是試驗模型。
+兩種模式目前都假設杯口半徑 5 cm；Tapered 另假設杯壁內角 97 度。
+
+下載平板紀錄
+
+1. 平板開啟 USB 偵錯，連接電腦並同意偵錯提示。
+2. 在 Android 專案資料夾的終端機執行：
+
+powershell -ExecutionPolicy Bypass -File .\tools\pull_trials.ps1 -Destination C:\Users\Bruger\Documents\Codex\tablet-trials
+
+若電腦同時有模擬器與平板，先執行 adb devices，於指令加入 -Serial 平板序號。
+此操作只複製紀錄，不會刪除平板資料。
+
+如何算準確度
+
+用外部影片獨立確認水面到實際 20、40、60、80% 標線的時間。標線必須按容量量測。
+影片的第 0 秒不一定是 App 的第 0 秒：先對齊影片音訊和該輪 audio.wav。
+建立 UTF-8 CSV，欄位如下；trial 填資料夾名稱，時間用 audio.wav 的秒數：
+
+trial,time_s,true_percent
+你的測量資料夾名稱,實測到20%的秒數,20
+你的測量資料夾名稱,實測到40%的秒數,40
+
+填好後，從 Android 資料夾執行：
+
+python .\tools\evaluate_accuracy.py --trials C:\Users\Bruger\Documents\Codex\tablet-trials --truth ground_truth.csv --output accuracy-scores
+
+會產生 checkpoint_errors.csv 和 summary.json，包含每一點誤差、平均絕對誤差 MAE、最大誤差、沒有估計的點數。
+誤差單位是百分點，例如真實 80%、估計 70%，就是低估 10 個百分點。
+沒有人工確認的時間，就不產生準確率。沒有輸出的測量點也不算成功。
+若只量到 80%，不能把它之外的 90% 提醒時間自行外推成真實容量。
+
+已提供的 14 支影片
+
+accuracy-replay 中有同一套 Android C++ 模型的離線重跑紀錄及 ground_truth_template.csv。
+請把範本 time_s 空格填成影片中經過容量標線的實際秒數，再跑評分工具。
+安靜前綴視為安靜環境，其餘視為吵雜環境；V杯名稱使用 Tapered 模型。
+離線重跑為了診斷會繼續處理到片尾；平板則在成功門檻時停止。
+片尾最後估計、出現數值的比例、或有沒有觸發提醒，都不能直接當成準確率。
+
+2026-12-03 本次重跑：直筒 8 支有 6 支觸發有效 90% 提醒；Tapered 6 支沒有觸發有效提醒。
+這不是成功率或容量誤差結論：仍須填入標線時間並檢查音畫對齊。未使用測試標線調整參數。
