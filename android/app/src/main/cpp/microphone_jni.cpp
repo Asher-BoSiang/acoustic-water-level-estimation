@@ -32,7 +32,7 @@ Java_org_waterlevel_MainActivity_processAudio(JNIEnv* env, jclass, jlong handle,
     for (int i = 0; i < length; ++i) {
         if (auto estimate = session.estimator.push(samples[i])) {
             // Check every emitted estimate, even when the UI is throttled.
-            if (estimate->status == Status::Tracking && estimate->percent && *estimate->percent >= 90)
+            if (estimate->percent && *estimate->percent >= 90)
                 session.complete = true;
             latest = estimate;
         }

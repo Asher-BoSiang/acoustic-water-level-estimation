@@ -14,7 +14,9 @@ public final class CupView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path shape = new Path();
     private final boolean tapered, preview;
-    private float level, bottomRatio;
+    // Display geometry stays fixed; the estimator's radius ratio only affects its model.
+    private static final float DISPLAY_BOTTOM_RATIO = .63f;
+    private float level;
     private double percent = Double.NaN;
     private ValueAnimator animation;
 
@@ -22,12 +24,10 @@ public final class CupView extends View {
         super(context);
         this.tapered = tapered;
         this.preview = preview;
-        bottomRatio = tapered ? .63f : 1;
         if (preview) setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
     public void setEstimate(double percent, double height, double ratio) {
         this.percent = percent;
-        if (tapered && Double.isFinite(ratio)) bottomRatio = (float)Math.max(.1, Math.min(.98, ratio));
         if (animation != null) animation.cancel();
         if (Double.isFinite(percent) && Double.isFinite(height)) {
             animation = ValueAnimator.ofFloat(level, (float)Math.max(0, Math.min(1, height)));
@@ -43,7 +43,6 @@ public final class CupView extends View {
         if (animation != null) animation.cancel();
         level = 0;
         percent = Double.NaN;
-        bottomRatio = tapered ? .63f : 1;
         setContentDescription("Empty cup. Waiting for an estimate.");
         invalidate();
     }
@@ -55,7 +54,7 @@ public final class CupView extends View {
         super.onDraw(canvas);
         float density = getResources().getDisplayMetrics().density;
         float taper = tapered ? (float)Math.tan(Math.toRadians(7)) : 0;
-        float aspect = tapered ? 2*taper/(1-bottomRatio) : .62f;
+        float aspect = tapered ? 2*taper/(1-DISPLAY_BOTTOM_RATIO) : .62f;
         float height = getHeight()*.85f;
         float width = Math.min(getWidth()*.76f, height*aspect);
         height = width/aspect;

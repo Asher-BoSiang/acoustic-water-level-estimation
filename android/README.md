@@ -4,11 +4,11 @@ Open this folder in Android Studio. Use a Gradle JDK of 17 or 21. The project us
 
 Enable USB debugging on the Lenovo Tab P12, connect it, and accept the debugging prompt. Select the tablet in Android Studio and run the app.
 
-1. Choose **Cylinder** or **Tapered** on the home screen, then tap **Start** and allow microphone access.
+1. Tap **Cylinder** or **Tapered** on the home screen. It has no Start button. The tap opens an empty measuring screen without requesting microphone access or starting recording. Press **Start** on that screen when ready, and allow microphone access.
 2. Wait for **Ready. You can start pouring.** The first 0.3 seconds must contain background only. Start with an empty cup and steady flow.
 3. The UI has the approved gray background, white cups without borders, light-blue water, white percentage text, and pill buttons. Tapered drawings keep a 97-degree base-to-wall angle (7 degrees from vertical).
 4. During capture the button says **Restart**. It closes/saves the old trial and starts a new empty-start trial. There is no Stop button. The icon at the bottom center is **Home**; it ends/saves the current trial and returns to cup selection.
-5. A valid **Tracking** estimate at 90% triggers a green ring/check animation, without a FULL label. Stop pouring as soon as the success animation starts. Capture ends, the drawing animation finishes, the check stays for **one additional second**, and the app returns home. The next trial starts with fresh state. Predicted or uncertain estimates alone cannot initiate success.
+5. The first available estimate at or above 90% immediately triggers a green ring/check animation, without a FULL label or an extra stability wait. This includes a Predicted estimate. Stop pouring as soon as the success animation starts. Capture ends, the drawing animation finishes, the check stays for **one additional second**, and the app returns home. The next trial starts with fresh state.
 
 Use an empty container at the start. The fill and rate are acoustic estimates. When signal support drops, the app can predict for up to three seconds before hiding the fill estimate.
 

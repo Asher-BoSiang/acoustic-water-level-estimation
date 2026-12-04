@@ -80,9 +80,16 @@ public final class CupUiInstrumentation extends Instrumentation {
             getUiAutomation().grantRuntimePermission(getTargetContext().getPackageName(),Manifest.permission.RECORD_AUDIO);
             activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(getTargetContext(),MainActivity.class)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
-            if(find("Start")==null||find("Start").isEnabled())throw new AssertionError("Select a cup before starting");
+            if(find("Start")!=null)throw new AssertionError("Home must not have a Start button");
             screenshot("01-selection");
-            tap("Select Tapered");tap("Start");
+            tap("Select Tapered");
+            if(!field("screen").toString().equals("MEASURING")||find("Start")==null)
+                throw new AssertionError("Cup tap must open the Start screen");
+            SystemClock.sleep(300);
+            if((Boolean)field("recordingDesired")||field("capture")!=null||find("Restart")!=null)
+                throw new AssertionError("Selecting a cup started recording");
+            screenshot("00-tapered-ready");
+            tap("Start");
             if(find("Restart")==null)throw new AssertionError("Missing Restart");
             // Stop live fixture updates without leaving the measurement screen.
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
@@ -92,7 +99,8 @@ public final class CupUiInstrumentation extends Instrumentation {
             tap("Restart");
             if(((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Restart kept old result");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
-            fixture(90,true,.94,.63);
+            // A single 90% row must trigger immediately, without a confirmation flag.
+            fixture(90,false,.94,.63);
             if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Missing success state");
             SystemClock.sleep(160+SuccessView.ANIMATION_MS+100);waitForIdleSync();
             if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Returned before the one-second hold");
@@ -100,7 +108,10 @@ public final class CupUiInstrumentation extends Instrumentation {
             screenshot("03-checkmark");
             SystemClock.sleep(1050);waitForIdleSync();
             if(!field("screen").toString().equals("HOME"))throw new AssertionError("Did not return home");
-            tap("Select Cylinder");tap("Start");
+            tap("Select Cylinder");
+            if((Boolean)field("recordingDesired")||find("Start")==null)
+                throw new AssertionError("Cylinder must also wait for Start");
+            tap("Start");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
             fixture(72,false,.72,1);SystemClock.sleep(200);screenshot("04-cylinder-72");
             fixture(Double.NaN,false,Double.NaN,1);
@@ -114,7 +125,7 @@ public final class CupUiInstrumentation extends Instrumentation {
             if(!field("screen").toString().equals("MEASURING"))throw new AssertionError("Old success callback interrupted new trial");
             tap("Home");
             checkLog();
-            result.putString("stream","PASS: selection, Restart, Home, check animation + one-second hold, auto return, stale callback cancellation, uncertainty, WAV/CSV/metadata. Screenshots use simulated percentages.");
+            result.putString("stream","PASS: button-free home, cup selection without recording, manual Start, Restart, Home, check animation + one-second hold, auto return, stale callback cancellation, uncertainty, WAV/CSV/metadata. Screenshots use simulated percentages.");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){result.putString("stream","FAIL: "+e.toString());finish(Activity.RESULT_CANCELED,result);}
     }

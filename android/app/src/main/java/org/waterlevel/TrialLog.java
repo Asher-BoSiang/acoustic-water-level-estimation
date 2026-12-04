@@ -44,7 +44,7 @@ final class TrialLog implements AutoCloseable {
         meta.put("frame_size",2048); meta.put("hop_size",512);
         meta.put("opening_radius_m",.05); meta.put("wall_angle_deg",cupType==0?90:97);
         meta.put("threshold_percent",90);
-        meta.put("app_version","0.2");
+        meta.put("app_version","0.2.1");
         meta.put("model_version",cupType==0?"Cylinder-original":"Tapered-97deg-v1-experimental");
         meta.put("capture_start_wall_ms",System.currentTimeMillis());
         meta.put("time_origin","First captured PCM sample; align external video audio before labeling live trials.");

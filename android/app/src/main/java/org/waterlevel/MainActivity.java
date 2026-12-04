@@ -17,10 +17,8 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import java.util.Locale;
 
 public final class MainActivity extends Activity {
     private enum Screen { HOME, MEASURING, SUCCESS }
@@ -42,7 +40,7 @@ public final class MainActivity extends Activity {
     private SuccessView success;
     private Capture capture;
     private boolean recordingDesired, permissionPending;
-    private int selectedCup=-1, homeChoice=-1;
+    private int selectedCup=-1;
     private long generation, permissionGeneration;
     private Runnable returnHome;
 
@@ -94,37 +92,30 @@ public final class MainActivity extends Activity {
     private void showHome(){
         ++generation;
         clearSuccess();stopCapture("home");permissionPending=false;
-        screen=Screen.HOME;selectedCup=-1;homeChoice=-1;
+        screen=Screen.HOME;selectedCup=-1;action=null;
         newPage("Choose your cup",false);
         LinearLayout cards=new LinearLayout(this);cards.setGravity(Gravity.CENTER);
-        TextView[] names=new TextView[2];
         for(int type=0;type<2;++type){
             final int choice=type;
             LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setGravity(Gravity.CENTER);
             card.setPadding(dp(8),dp(8),dp(8),dp(12));card.setClickable(true);card.setFocusable(true);
             card.setContentDescription(type==0?"Select Cylinder":"Select Tapered");
             card.addView(new CupView(this,type==1,true),new LinearLayout.LayoutParams(-1,dp(210)));
-            names[type]=text(type==0?"Cylinder":"Tapered",21,true);card.addView(names[type]);
+            card.addView(text(type==0?"Cylinder":"Tapered",21,true));
             card.setOnClickListener(v->{
-                homeChoice=choice;
-                for(int i=0;i<names.length;i++)names[i].setAlpha(i==choice?1:.55f);
-                action.setEnabled(true);action.setAlpha(1);
-                v.announceForAccessibility(choice==0?"Cylinder selected":"Tapered selected");
+                selectedCup=choice;
+                showMeasurement();
             });
             cards.addView(card,new LinearLayout.LayoutParams(0,-2,1));
         }
         body.addView(cards,new LinearLayout.LayoutParams(-1,-2));
-        action=pill("Start");action.setEnabled(false);action.setAlpha(.55f);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(54));p.setMargins(dp(12),dp(28),dp(12),0);
-        body.addView(action,p);
-        action.setOnClickListener(v->{if(homeChoice>=0){selectedCup=homeChoice;showMeasurement();requestStart();}});
     }
     private void showMeasurement(){
         screen=Screen.MEASURING;
         newPage("Filling",true);
         cup=new CupView(this,selectedCup==1,false);
         body.addView(cup,new LinearLayout.LayoutParams(-1,0,1));
-        status=text("Ready",15,false);body.addView(status,new LinearLayout.LayoutParams(-1,dp(36)));
+        status=text("Tap Start before pouring.",15,false);body.addView(status,new LinearLayout.LayoutParams(-1,dp(36)));
         action=pill("Start");
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(54));p.setMargins(dp(12),dp(12),dp(12),dp(10));
         body.addView(action,p);
@@ -158,7 +149,7 @@ public final class MainActivity extends Activity {
     }
     private void showResult(double[] row){
         if(screen!=Screen.MEASURING)return;
-        if(row[5]==1){showSuccess();return;}
+        if(row[5]==1 || (Double.isFinite(row[2]) && row[2]>=90)){showSuccess();return;}
         cup.setEstimate(row[2],row[6],selectedCup==1?row[7]:1);
         int state=(int)row[0];
         status.setText(state==0?"Wait while we learn the background.":state==1?"Ready. You can start pouring.":
