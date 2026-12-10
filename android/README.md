@@ -6,11 +6,11 @@ Enable USB debugging on the Lenovo Tab P12, connect it, and accept the debugging
 
 1. Tap **Cylinder** or **Tapered** on the home screen. It has no Start button. The tap opens an empty measuring screen without requesting microphone access or starting recording. Press **Start** on that screen when ready, and allow microphone access.
 2. Wait for **Ready. You can start pouring.** The first 0.3 seconds must contain background only. Start with an empty cup and steady flow.
-3. The UI has the approved gray background, white cups without borders, light-blue water, white percentage text, and pill buttons. Tapered drawings keep a 97-degree base-to-wall angle (7 degrees from vertical).
+3. The navy UI uses a white cup and blue water with subtle waves and bubbles while tracking. In landscape, the cup and controls sit side by side. Rotating the device keeps the current trial. Tapered cups keep a 97-degree base-to-wall angle.
 4. During capture the button says **Restart**. It closes/saves the old trial and starts a new empty-start trial. There is no Stop button. The icon at the bottom center is **Home**; it ends/saves the current trial and returns to cup selection.
-5. The first available estimate at or above 90% immediately triggers a green ring/check animation, without a FULL label or an extra stability wait. This includes a Predicted estimate. Stop pouring as soon as the success animation starts. Capture ends, the drawing animation finishes, the check stays for **one additional second**, and the app returns home. The next trial starts with fresh state.
+5. The first available estimate at or above 90% immediately triggers a green ring/check animation. This includes a Predicted estimate. Stop pouring as soon as the success animation starts. The app can play a short tone after releasing the microphone. Turn off **Completion sound** on the cup selection page to mute it. The check stays for **one additional second** after the animation finishes, then the app returns home.
 
-Use an empty container at the start. The fill and rate are acoustic estimates. When signal support drops, the app can predict for up to three seconds before hiding the fill estimate.
+Use an empty container at the start. After tracking begins, a loss of signal support shows **Listening again…** and hides the number. The last water level stays for 1.25 seconds, then clears if tracking has not recovered. The app continues listening and resumes the display when the signal returns. The estimator still logs its predictions for analysis.
 
 The app uses mono PCM at 48 kHz. The C++ code runs the FFT, spectral background subtraction, pitch tracking, and rate smoothing on samples received so far. Each trial now saves audio and results locally for accuracy testing; the app has no network permission and does not upload them.
 

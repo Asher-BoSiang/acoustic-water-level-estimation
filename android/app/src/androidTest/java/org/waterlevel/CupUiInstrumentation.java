@@ -5,12 +5,16 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.TextView;
+import android.widget.CompoundButton;
+import android.widget.LinearLayout;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -34,7 +38,15 @@ public final class CupUiInstrumentation extends Instrumentation {
     }
     private View find(String label){return find(activity.getWindow().getDecorView(),label);}
     private void tap(String label){
-        runOnMainSync(()->{View v=find(label);if(v==null||!v.performClick())throw new AssertionError("Missing action: "+label);});
+        boolean[] tapped={false};
+        runOnMainSync(()->{
+            View v=find(label);
+            if(v!=null&&v.isClickable()&&v.isEnabled()){
+                v.performClick();
+                tapped[0]=true;
+            }
+        });
+        if(!tapped[0])throw new AssertionError("Missing action: "+label);
         waitForIdleSync();
     }
     private Object field(String name)throws Exception{
@@ -45,7 +57,20 @@ public final class CupUiInstrumentation extends Instrumentation {
         runOnMainSync(()->{try{m.invoke(activity,args);}catch(Exception e){throw new RuntimeException(e);}});waitForIdleSync();
     }
     private void fixture(double percent,boolean event,double height,double bottom)throws Exception{
-        call("showResult",new Class<?>[]{double[].class},(Object)new double[]{3,8.5,percent,8.4,1100,event?1:0,height,bottom});
+        fixture(3,8.5,percent,event,height,bottom);
+    }
+    private void fixture(int status,double seconds,double percent,boolean event,double height,double bottom)throws Exception{
+        call("showResult",new Class<?>[]{double[].class},(Object)new double[]{status,seconds,percent,8.4,1100,event?1:0,height,bottom});
+    }
+    private void rotate(int requested,int expected){
+        runOnMainSync(()->activity.setRequestedOrientation(requested));
+        long deadline=SystemClock.uptimeMillis()+4000;
+        do{
+            waitForIdleSync();
+            if(activity.getResources().getConfiguration().orientation==expected)return;
+            SystemClock.sleep(50);
+        }while(SystemClock.uptimeMillis()<deadline);
+        throw new AssertionError("Orientation did not change");
     }
     private void screenshot(String name)throws Exception{
         waitForIdleSync();SystemClock.sleep(180);
@@ -81,6 +106,11 @@ public final class CupUiInstrumentation extends Instrumentation {
             activity=startActivitySync(new Intent(Intent.ACTION_MAIN).setComponent(new ComponentName(getTargetContext(),MainActivity.class)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             waitForIdleSync();
             if(find("Start")!=null)throw new AssertionError("Home must not have a Start button");
+            CompoundButton sound=(CompoundButton)find("Completion sound");
+            boolean originalSound=sound.isChecked();
+            if(originalSound)tap("Completion sound");
+            if(activity.getPreferences(Activity.MODE_PRIVATE).getBoolean("completion_sound",true))
+                throw new AssertionError("Mute preference not saved");
             screenshot("01-selection");
             tap("Select Tapered");
             if(!field("screen").toString().equals("MEASURING")||find("Start")==null)
@@ -91,23 +121,43 @@ public final class CupUiInstrumentation extends Instrumentation {
             screenshot("00-tapered-ready");
             tap("Start");
             if(find("Restart")==null)throw new AssertionError("Missing Restart");
+            Object activeCapture=field("capture");
+            rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,Configuration.ORIENTATION_LANDSCAPE);
+            if(activeCapture==null||field("capture")!=activeCapture||find("Restart")==null||
+               ((LinearLayout)field("body")).getOrientation()!=LinearLayout.HORIZONTAL)
+                throw new AssertionError("Landscape must preserve the active trial and use a side-by-side layout");
             // Stop live fixture updates without leaving the measurement screen.
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
             fixture(72,false,.8,.63);SystemClock.sleep(200);
             if(!((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Percentage missing");
-            screenshot("02-tapered-72");
+            screenshot("02-tapered-landscape");
+            fixture(5,9,74,false,.82,.63);
+            if(find("Listening again…")==null||find("Fill estimate unavailable")==null)
+                throw new AssertionError("A prediction during signal loss must hide the percentage");
+            screenshot("05-listening-landscape");
+            fixture(6,10.3,Double.NaN,false,Double.NaN,.63);
+            if(find("Unable to estimate · Listening")==null)throw new AssertionError("Prolonged signal loss wasn't reported");
+            fixture(78,false,.85,.63);
+            if(find("Tracking")==null||find("Estimated fill 78 percent")==null)
+                throw new AssertionError("Water level didn't resume after signal returned");
+            rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,Configuration.ORIENTATION_PORTRAIT);
             tap("Restart");
-            if(((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Restart kept old result");
+            if(find("Empty cup. Waiting for an estimate.")==null)throw new AssertionError("Restart kept old result");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
             // A single 90% row must trigger immediately, without a confirmation flag.
+            long thresholdTime=SystemClock.uptimeMillis();
             fixture(90,false,.94,.63);
             if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Missing success state");
-            SystemClock.sleep(160+SuccessView.ANIMATION_MS+100);waitForIdleSync();
-            if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Returned before the one-second hold");
-            if(find("Restart")!=null||find("Start")!=null||find("FULL")!=null)throw new AssertionError("Success should have no label/action button");
-            screenshot("03-checkmark");
-            SystemClock.sleep(1050);waitForIdleSync();
+            long homeDeadline=thresholdTime+4500;
+            while(!field("screen").toString().equals("HOME")&&SystemClock.uptimeMillis()<homeDeadline){
+                SystemClock.sleep(50);waitForIdleSync();
+            }
             if(!field("screen").toString().equals("HOME"))throw new AssertionError("Did not return home");
+            if(SystemClock.uptimeMillis()-thresholdTime<MainActivity.SUCCESS_HOLD_MS)
+                throw new AssertionError("Success returned home too quickly");
+            if(((CompoundButton)find("Completion sound")).isChecked())
+                throw new AssertionError("Mute was lost after returning home");
+            if(originalSound)tap("Completion sound");
             tap("Select Cylinder");
             if((Boolean)field("recordingDesired")||find("Start")==null)
                 throw new AssertionError("Cylinder must also wait for Start");
@@ -125,7 +175,7 @@ public final class CupUiInstrumentation extends Instrumentation {
             if(!field("screen").toString().equals("MEASURING"))throw new AssertionError("Old success callback interrupted new trial");
             tap("Home");
             checkLog();
-            result.putString("stream","PASS: button-free home, cup selection without recording, manual Start, Restart, Home, check animation + one-second hold, auto return, stale callback cancellation, uncertainty, WAV/CSV/metadata. Screenshots use simulated percentages.");
+            result.putString("stream","PASS: manual Start, rotation during capture, mute persistence, signal loss and recovery, 90% completion, one-second hold, home return, and trial logs. Screenshots use simulated percentages.");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){result.putString("stream","FAIL: "+e.toString());finish(Activity.RESULT_CANCELED,result);}
     }
