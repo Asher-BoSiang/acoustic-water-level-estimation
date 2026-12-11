@@ -26,10 +26,10 @@ public final class CupView extends View {
     private long tweenStart, tweenEnd, handoffEnd;
     private String fillLabel;
     private int displayPercent = -1;
-    private boolean provisional, waterMoving, effectFramePending;
+    private boolean provisional, loading, waterMoving, effectFramePending;
     private final Runnable effectFrame = () -> {
         effectFramePending = false;
-        if (waterMoving) invalidate();
+        if (waterMoving || loading) invalidate();
     };
 
     public CupView(Context context, boolean tapered, boolean preview) {
@@ -42,10 +42,20 @@ public final class CupView extends View {
         if (preview) setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
     public void showPending() {
-        showProvisionalLevel(0);
+        if (!loading) setContentDescription("Listening for a fill estimate");
+        loading = true;
+        provisional = true;
+        waterMoving = false;
+        fillLabel = null;
+        moveTo(0, 110, false);
     }
     public void showProvisionalLevel(double volumeFraction) {
-        if (!provisional) setContentDescription("Waiting for a fill estimate");
+        if (volumeFraction <= 0) {
+            showPending();
+            return;
+        }
+        if (loading || !provisional) setContentDescription("Previewing water level");
+        loading = false;
         provisional = true;
         waterMoving = false;
         fillLabel = "—";
@@ -58,6 +68,7 @@ public final class CupView extends View {
     }
     public void setEstimate(double percent, double estimatedHeight, boolean tracking) {
         boolean firstEstimate = displayPercent < 0;
+        loading = false;
         provisional = false;
         waterMoving = tracking && motionAllowed;
         int rounded = (int)Math.round(percent);
@@ -78,6 +89,7 @@ public final class CupView extends View {
         return displayPercent < 0 ? null : fillLabel;
     }
     public void pauseEffects() {
+        loading = false;
         waterMoving = false;
         targetLevel = level;
         tweenStart = tweenEnd = handoffEnd = 0;
@@ -156,7 +168,9 @@ public final class CupView extends View {
             drawWater(canvas, now);
             canvas.restoreToCount(saved);
         }
-        if (!preview && fillLabel != null) {
+        if (!preview && (loading || (provisional && fillLabel != null && level <= 0))) {
+            drawLoading(canvas, now);
+        } else if (!preview && fillLabel != null) {
             paint.setTextSize(Math.min(width*.24f, Math.max(height*.07f, height*level*.5f)));
             boolean labelInWater = level >= .16f && !provisional;
             float cy = labelInWater ? bottom-height*level/2 : bottom-height*.58f;
@@ -165,11 +179,30 @@ public final class CupView extends View {
         }
         if (isShown()) {
             if (now < tweenEnd) postInvalidateOnAnimation();
-            else if (waterMoving && level > 0 && !effectFramePending) {
+            else if (((loading && motionAllowed) || (waterMoving && level > 0)) && !effectFramePending) {
                 effectFramePending = true;
-                postDelayed(effectFrame, 50);
+                postDelayed(effectFrame, loading ? 33 : 50);
             }
         }
+    }
+
+    private void drawLoading(Canvas canvas, long now) {
+        final int dotCount = 10;
+        float centerWidth = tapered ? width*(1+DISPLAY_BOTTOM_RATIO)/2 : width;
+        float outerRadius = centerWidth/6;
+        float dotSize = outerRadius*.15f;
+        float radius = outerRadius-dotSize;
+        float cx = left+width/2, cy = bottom-height/2;
+        double turn = motionAllowed ? (now%1100)/1100.0 : 0;
+        paint.setColor(Theme.BUTTON);
+        for (int i = 0; i < dotCount; i++) {
+            double angle = (turn + (double)i/dotCount)*2*Math.PI-Math.PI/2;
+            float strength = (i+1)/(float)dotCount;
+            paint.setAlpha((int)(65+190*strength));
+            canvas.drawCircle(cx+radius*(float)Math.cos(angle),cy+radius*(float)Math.sin(angle),
+                dotSize*(.68f+.32f*strength),paint);
+        }
+        paint.setAlpha(255);
     }
 
     private void drawWater(Canvas canvas, long now) {

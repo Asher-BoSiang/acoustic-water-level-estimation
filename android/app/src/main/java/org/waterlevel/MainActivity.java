@@ -27,6 +27,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
@@ -53,6 +56,8 @@ public final class MainActivity extends Activity {
     private Screen screen=Screen.HOME;
     private LinearLayout page, body, controls, cupCards;
     private Button action;
+    private ImageButton startAction;
+    private FrameLayout cupPanel;
     private TextView status;
     private CupView cup;
     private FeedbackView feedbackMark;
@@ -132,13 +137,13 @@ public final class MainActivity extends Activity {
     private void stopCapture(String reason){
         recordingDesired=false;
         if(cup!=null)cup.pauseEffects();
-        if(capture!=null){capture.endReason=reason;capture.cancelled=true;}
+        if(capture!=null&&!capture.cancelled){capture.endReason=reason;capture.cancelled=true;}
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     private void showHome(){
         ++generation;
         clearFeedback();stopCapture("home");permissionPending=false;
-        screen=Screen.HOME;selectedCup=-1;action=null;cup=null;controls=null;
+        screen=Screen.HOME;selectedCup=-1;action=null;startAction=null;cupPanel=null;cup=null;controls=null;
         newPage("Choose your cup",false);
         cupCards=new LinearLayout(this);cupCards.setGravity(Gravity.CENTER);
         for(int type=0;type<2;++type){
@@ -179,10 +184,23 @@ public final class MainActivity extends Activity {
     }
     private void showMeasurement(){
         screen=Screen.MEASURING;
-        paused=false;
+        paused=false;hasEstimate=false;previewStartedAt=Double.NaN;
         newPage("",true);
         cup=new CupView(this,selectedCup==1,false);
         cup.reset();
+        cupPanel=new FrameLayout(this);
+        cupPanel.addView(cup,new FrameLayout.LayoutParams(-1,-1));
+        startAction=new ImageButton(this);
+        startAction.setBackground(null);
+        startAction.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        startAction.setImageResource(R.drawable.ic_play_rounded);
+        startAction.setImageTintList(new ColorStateList(
+            new int[][]{{-android.R.attr.state_enabled},{android.R.attr.state_pressed},
+                {android.R.attr.state_focused},{}},
+            new int[]{Theme.MUTED,0xff3e78b7,0xff3e78b7,Theme.BUTTON}));
+        startAction.setContentDescription("Start");
+        cupPanel.addView(startAction,new FrameLayout.LayoutParams(dp(96),dp(96),Gravity.CENTER));
+        startAction.setOnClickListener(v->requestStart());
         controls=new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);controls.setGravity(Gravity.CENTER);
         controls.addView(text(selectedCup==1?"Tapered":"Cylinder",24,true));
@@ -193,42 +211,51 @@ public final class MainActivity extends Activity {
         status.setTextColor(Theme.MUTED);
         status.setMinHeight(dp(42));
         controls.addView(status,new LinearLayout.LayoutParams(-1,-2));
-        action=pill("Start");
+        action=pill("Restart");
+        action.setVisibility(View.INVISIBLE);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(dp(164),dp(50));
         p.setMargins(0,dp(6),0,dp(8));
         controls.addView(action,p);
-        body.addView(cup);body.addView(controls);
+        body.addView(cupPanel);body.addView(controls);
         layoutMeasurement();
-        action.setOnClickListener(v->requestStart());
+        action.setOnClickListener(v->resetTrial());
+    }
+    private void resetTrial(){
+        ++generation;
+        permissionPending=false;
+        clearFeedback();
+        stopCapture("restart");
+        showMeasurement();
     }
     private void layoutMeasurement(){
         boolean landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
         body.setOrientation(landscape?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
-        cup.setLayoutParams(landscape?new LinearLayout.LayoutParams(0,-1,1.25f):
+        cupPanel.setLayoutParams(landscape?new LinearLayout.LayoutParams(0,-1,1.25f):
             new LinearLayout.LayoutParams(-1,0,1));
         controls.setLayoutParams(landscape?new LinearLayout.LayoutParams(0,-2,1):
             new LinearLayout.LayoutParams(-1,-2));
     }
     private void requestStart(){
-        if(screen!=Screen.MEASURING||selectedCup<0||permissionPending)return;
+        if(screen!=Screen.MEASURING||paused||recordingDesired||selectedCup<0||permissionPending)return;
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)startTrial();
         else{
-            permissionPending=true;permissionGeneration=generation;action.setEnabled(false);
+            permissionPending=true;permissionGeneration=generation;startAction.setEnabled(false);
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC_PERMISSION);
         }
     }
     @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] results){
         super.onRequestPermissionsResult(request,permissions,results);
         if(request!=MIC_PERMISSION||screen!=Screen.MEASURING||permissionGeneration!=generation)return;
-        permissionPending=false;action.setEnabled(true);
+        permissionPending=false;startAction.setEnabled(true);
         if(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED)startTrial();
         else status.setText("Microphone access is needed to start.");
     }
     private void startTrial(){
-        stopCapture("restart");++generation;clearFeedback();
-        hasEstimate=false;paused=false;previewStartedAt=Double.NaN;
+        ++generation;
         cup.reset();cup.showPending();status.setText("Wait while we learn the background.");
-        action.setText("Restart");action.setContentDescription(null);recordingDesired=true;
+        startAction.setVisibility(View.GONE);
+        action.setVisibility(View.VISIBLE);
+        recordingDesired=true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         launchCapture();
     }
@@ -292,10 +319,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams buttonSize=new LinearLayout.LayoutParams(dp(94),dp(50));
         buttonSize.topMargin=dp(12);
         body.addView(action,buttonSize);
-        action.setOnClickListener(v->{
-            showMeasurement();
-            requestStart();
-        });
+        action.setOnClickListener(v->resetTrial());
         feedbackMark.play(null);
         vibrate(false);
     }
@@ -420,9 +444,8 @@ public final class MainActivity extends Activity {
                     if(capture!=this)return;capture=null;
                     if(isFinishing()||isDestroyed())return;
                     if(!cancelled&&generation==token&&screen==Screen.MEASURING){
-                        recordingDesired=false;cup.pauseEffects();
-                        action.setText("Start");status.setText(failure==null?"Stopped":failure);
-                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        resetTrial();
+                        setStatus(failure==null?"Stopped":failure);
                     }
                     launchCapture();
                 });

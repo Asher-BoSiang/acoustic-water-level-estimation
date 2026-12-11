@@ -12,9 +12,12 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Gravity;
 import android.widget.TextView;
 import android.widget.CompoundButton;
 import android.widget.LinearLayout;
+import android.widget.FrameLayout;
+import android.widget.ImageButton;
 import org.json.JSONObject;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -29,6 +32,7 @@ public final class CupUiInstrumentation extends Instrumentation {
     private Activity activity;
     @Override public void onCreate(Bundle args){super.onCreate(args);start();}
     private View find(View v,String label){
+        if(v.getVisibility()!=View.VISIBLE)return null;
         if(label.contentEquals(v.getContentDescription()==null?"":v.getContentDescription())||
             v instanceof TextView&&label.contentEquals(((TextView)v).getText()))return v;
         if(v instanceof ViewGroup)for(int i=0;i<((ViewGroup)v).getChildCount();i++){
@@ -54,6 +58,15 @@ public final class CupUiInstrumentation extends Instrumentation {
     }
     private Object cupField(String name)throws Exception{
         Field f=CupView.class.getDeclaredField(name);f.setAccessible(true);return f.get(field("cup"));
+    }
+    private void checkReady()throws Exception{
+        View start=find("Start");
+        CupView cup=(CupView)field("cup");
+        if(!(start instanceof ImageButton)||((ImageButton)start).getDrawable()==null||start.getParent()!=cup.getParent()||
+           ((FrameLayout.LayoutParams)start.getLayoutParams()).gravity!=Gravity.CENTER||
+           find("Restart")!=null||(Boolean)field("recordingDesired")||(Boolean)cupField("loading")||
+           (Float)cupField("targetLevel")!=0)
+            throw new AssertionError("Ready must show a centered play button on an idle, empty cup");
     }
     private void call(String name,Class<?>[] types,Object... args)throws Exception{
         Method m=MainActivity.class.getDeclaredMethod(name,types);m.setAccessible(true);
@@ -121,6 +134,7 @@ public final class CupUiInstrumentation extends Instrumentation {
                 throw new AssertionError("Mute preference not saved");
             screenshot("01-selection");
             tap("Select Tapered");
+            checkReady();
             if(!field("screen").toString().equals("MEASURING")||find("Start")==null)
                 throw new AssertionError("Cup tap must open the Start screen");
             SystemClock.sleep(300);
@@ -128,24 +142,30 @@ public final class CupUiInstrumentation extends Instrumentation {
                 throw new AssertionError("Selecting a cup started recording");
             screenshot("00-tapered-ready");
             tap("Start");
-            if(find("Restart")==null)throw new AssertionError("Missing Restart");
+            if(find("Restart")==null||find("Start")!=null)
+                throw new AssertionError("Only Restart should be visible during recording");
             Object activeCapture=field("capture");
             rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,Configuration.ORIENTATION_LANDSCAPE);
             if(activeCapture==null||field("capture")!=activeCapture||find("Restart")==null||
                ((LinearLayout)field("body")).getOrientation()!=LinearLayout.HORIZONTAL)
                 throw new AssertionError("Landscape must preserve the active trial and use a side-by-side layout");
+            tap("Restart");
+            checkReady();
+            tap("Start");
             // Stop live fixture updates without leaving the measurement screen.
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
             fixture(1,.6,Double.NaN,false,Double.NaN,.63);
-            if((Float)cupField("targetLevel")!=0 || !"—".equals(cupField("fillLabel")))
-                throw new AssertionError("Waiting for pouring should keep the cup empty with a dash");
+            if((Float)cupField("targetLevel")!=0 || !(Boolean)cupField("loading") || cupField("fillLabel")!=null)
+                throw new AssertionError("Waiting for pouring should show loading in an empty cup");
             fixture(2,.9,Double.NaN,false,Double.NaN,.63,false,false,false);
             if((Float)cupField("targetLevel")!=0||find("Calibrating · Preview")!=null)
                 throw new AssertionError("Unconfirmed sound must not start preview");
             fixture(2,1,Double.NaN,false,Double.NaN,.63);
+            if(!(Boolean)cupField("loading"))throw new AssertionError("Loading should stay until the water starts rising");
             fixture(2,3,Double.NaN,false,Double.NaN,.63);
             float previewHeight=(Float)cupField("targetLevel");
-            if(previewHeight<=.17f || find("Calibrating · Preview")==null || !"—".equals(cupField("fillLabel")))
+            if(previewHeight<=.17f || (Boolean)cupField("loading") ||
+               find("Calibrating · Preview")==null || !"—".equals(cupField("fillLabel")))
                 throw new AssertionError("Tapered calibration should preview a rising level without a percentage");
             screenshot("06-calibrating-preview");
             fixture(3,3.1,20,false,.27,.63);
@@ -179,7 +199,10 @@ public final class CupUiInstrumentation extends Instrumentation {
                pauseMark.getBottom()>pausedTitle.getTop()||pausedTitle.getBottom()>restart.getTop())
                 throw new AssertionError("A larger percentage must appear above the pause mark, title, and refresh");
             tap("Restart");
-            if(!"—".equals(cupField("fillLabel")) || (Float)cupField("targetLevel")!=0 || (Boolean)field("paused"))
+            checkReady();
+            tap("Start");
+            if(!(Boolean)cupField("loading") || cupField("fillLabel")!=null ||
+               (Float)cupField("targetLevel")!=0 || (Boolean)field("paused"))
                 throw new AssertionError("Restart kept old result");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
             // The native gate latches completion on the first supported 90% row.
