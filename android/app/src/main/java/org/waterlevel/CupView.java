@@ -18,7 +18,7 @@ public final class CupView extends View {
     private final Path water = new Path();
     private final boolean tapered, preview;
     private final boolean motionAllowed;
-    // Display geometry stays fixed; the estimator's radius ratio only affects its model.
+    // Keep the cup outline steady while the fit updates the water height.
     private static final float DISPLAY_BOTTOM_RATIO = .63f;
     private static final long HANDOFF_MS = 420;
     private static final int EFFECT_FRAME_MS = 33;
@@ -63,6 +63,7 @@ public final class CupView extends View {
         fillLabel = "—";
         double base = DISPLAY_BOTTOM_RATIO;
         double baseCubed = base*base*base;
+        // The preview is in volume units. For a tapered outline, convert it to a water height first.
         double visualHeight = tapered
             ? (Math.cbrt(baseCubed+volumeFraction*(1-baseCubed))-base)/(1-base)
             : volumeFraction;
@@ -79,6 +80,7 @@ public final class CupView extends View {
             fillLabel = rounded+"%";
             setContentDescription("Estimated fill "+rounded+" percent");
         }
+        // Blend from the preview height when the first real estimate comes in.
         moveTo(estimatedHeight, 115, firstEstimate);
     }
     public void holdEstimate() {
@@ -254,7 +256,7 @@ public final class CupView extends View {
             int cycle = 2250+310*i;
             float travel = ((now+i*499L)%cycle)/(float)cycle;
             float radius = size*(.72f+.2f*(i%3));
-            // Leave room on both sides of each bubble throughout its ascent.
+            // Leave space for each bubble as it rises through the narrower part of the cup.
             float margin = radius+4*density;
             float y = bottom-margin-(bottom-surfaceLimit-2*margin)*travel;
             float horizontalPosition = (i+.5f)/BUBBLE_COUNT-.5f;

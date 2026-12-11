@@ -6,7 +6,7 @@
 #include <array>
 #include <cmath>
 
-// Evidence for the app's preview, pause, and alert. Estimator fits are independent.
+// We track whether water is still pouring separately from the fill estimate.
 class PourFeedback {
 public:
     void observe(const PitchFrame& frame, bool active) {
@@ -14,8 +14,8 @@ public:
         recentRise_ = false;
         if (!active) return;
 
-        // Follow nearby peaks across frames so a jump to a different harmonic
-        // cannot stand in for a quarter second of rising resonance.
+        // Follow the same peak across frames. The preview needs about a quarter
+        // second of rising pitch before the water starts to move.
         std::array<bool, 8> used{};
         const std::size_t count = std::min(used.size(), frame.peaks.size());
         for (auto& ridge : ridges_) {
@@ -56,6 +56,7 @@ public:
     void finishFrame(double time, bool tracking) {
         pouring_ = !paused_ && active_ && (tracking || recentRise_);
         if (pouring_) lastPour_ = time;
+        // After a pour begins, wait one second without enough pouring evidence before pausing.
         else if (lastPour_ >= 0 && time - lastPour_ >= 1.0) paused_ = true;
     }
 

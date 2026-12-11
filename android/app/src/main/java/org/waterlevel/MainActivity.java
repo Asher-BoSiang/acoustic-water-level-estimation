@@ -273,10 +273,12 @@ public final class MainActivity extends Activity {
             hasEstimate=true;
             cup.setEstimate(row[2],row[6],state==TRACKING);
         }else if(hasEstimate){
+            // If the signal drops out briefly, keep the last number on screen.
             cup.holdEstimate();
             setStatus("Listening again… · Last estimate");
             return;
         }else if(pouring&&row[PREVIEW_CONFIRMED]==1){
+            // The moving water is a preview while we wait for the first estimate.
             if(!Double.isFinite(previewStartedAt))previewStartedAt=row[1];
             double elapsed=Math.max(0,row[1]-previewStartedAt);
             if(elapsed<PREVIEW_TIMEOUT_SECONDS){
@@ -367,7 +369,7 @@ public final class MainActivity extends Activity {
             body.addView(feedbackMark,new LinearLayout.LayoutParams(-1,-1));
             feedbackMark.play(()->{
                 if(screen!=Screen.SUCCESS||generation!=token)return;
-                // The one-second hold starts AFTER the ring/check animation ends.
+                // Give the finished check a full second on screen before going back home.
                 returnHome=()->{if(screen==Screen.SUCCESS&&generation==token)showHome();};
                 main.postDelayed(returnHome,SUCCESS_HOLD_MS);
             });
@@ -393,6 +395,7 @@ public final class MainActivity extends Activity {
         @Override public void run(){
             AudioRecord mic=null;long handle=0;TrialLog log=null;String error=null;
             try{
+                // Read the mic and run the native estimator off the UI thread.
                 if(cancelled)return;
                 int channel=AudioFormat.CHANNEL_IN_MONO,encoding=AudioFormat.ENCODING_PCM_16BIT;
                 int minimum=AudioRecord.getMinBufferSize(SAMPLE_RATE,channel,encoding);
@@ -417,6 +420,7 @@ public final class MainActivity extends Activity {
                     if(row[1]<0)continue;
                     log.estimate(row,processingMs);
                     long now=SystemClock.elapsedRealtime();
+                    // Space out ordinary redraws. Completion and pause can go through right away.
                     boolean terminal=row[COMPLETION]==1||row[PAUSED]==1;
                     if(terminalUpdateQueued||(!terminal&&(now<nextDisplay||!displayPending.compareAndSet(false,true))))continue;
                     terminalUpdateQueued=terminal;
@@ -432,6 +436,7 @@ public final class MainActivity extends Activity {
             catch(Exception e){error="Could not save trial recording";}
             finally{
                 if(mic!=null){
+                    // Release the mic first so our own completion sound stays out of this recording.
                     mic.release();
                     runOnUiThread(()->{
                         if(capture==this&&generation==token&&screen==Screen.SUCCESS)playCompletionSound();

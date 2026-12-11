@@ -23,6 +23,7 @@ struct Estimate {
     bool previewConfirmed = false;
     bool paused = false;
 
+    // A fill of 90% counts only while we can still hear a pour.
     bool reachesCompletion() const {
         return pouring && !paused && percent && *percent >= 90;
     }

@@ -49,13 +49,15 @@ std::optional<Estimate> Estimator::push(int16_t sample) {
     row.pouring = pourFeedback_.pouring();
     row.previewConfirmed = pourFeedback_.previewConfirmed();
     row.paused = pourFeedback_.paused();
-    // Keep the overlap for the next frame.
+    // We analyze 2,048 samples at a time and move ahead by 512.
+    // The overlap gives us a new spectrum about every 11 ms at 48 kHz.
     std::move(frame_.begin() + hopSize, frame_.end(), frame_.begin());
     filled_ -= hopSize;
     return row;
 }
 
 Estimator::Spectrum Estimator::fft() const {
+    // Center the signal and taper the frame edges before taking the FFT.
     const double mean = std::accumulate(frame_.begin(), frame_.end(), 0.0) / frameSize;
     std::array<std::complex<double>, frameSize> values;
     for (int i = 0; i < frameSize; ++i) {
@@ -85,6 +87,7 @@ PitchFrame Estimator::findPeaks(const Spectrum& magnitude, double time) {
         double& value = smoothed_[i];
         value = firstSpectrum_ ? magnitude[i] : smoothing_ * value + (1 - smoothing_) * magnitude[i];
         const double power = value * value;
+        // Keep the extra power only when this frequency is at least 3 dB above the background.
         const double excess = power >= background_[i] * backgroundMargin ? power - background_[i] : 0;
         db[i] = 10 * std::log10(std::max(excess, 1e-24));
         rawDb[i] = 20 * std::log10(std::max(value, 1e-12));
@@ -146,6 +149,7 @@ Estimate Estimator::analyze(double time) {
     row.time = time;
     if (vCup_) row.bottomRadiusRatio = vTracker_.bottomRatio();
     const Spectrum magnitude = fft();
+    // Start with a quiet 0.3 s so we can learn what the room sounds like at each frequency.
     if (!backgroundReady_) {
         if (time <= backgroundSeconds) {
             Spectrum power;
@@ -253,7 +257,8 @@ Estimate Estimator::analyze(double time) {
 }
 
 double Estimator::fillRate(const Model& fundamental) const {
-    // Subtract the open-end length from the empty air column.
+    // The cylinder fit is in 1/f units. Taking out the rim correction gives us
+    // the part of the intercept that represents the empty air gap.
     const double emptyAir = fundamental.intercept - endCorrectionInverse_;
     return emptyAir > 0 ? -100 * fundamental.slope / emptyAir : 0;
 }
@@ -310,7 +315,8 @@ void Estimator::selectRate(double now) {
         return a.rate < b.rate;
     });
     std::vector<RateSample> groups;
-    // Compare similar rates while counting at most one sample per time bucket.
+    // Group nearby rates. Within each group, keep only the strongest sample per
+    // fitting interval so several candidates from one fit count as one piece of evidence.
     for (size_t start = 0, end = 0; start < sorted.size(); start = end) {
         end = start + 1;
         while (end < sorted.size()) {
@@ -376,6 +382,7 @@ void Estimator::selectRate(double now) {
         }
     }
     if (selected) {
+        // Ease toward the supported rate so a new fit doesn't make the display jump.
         rate_ = rate_ == 0 ? selected->rate : 0.8 * rate_ + 0.2 * selected->rate;
         selectedRate_ = selected->rate;
         lastSupport_ = now;

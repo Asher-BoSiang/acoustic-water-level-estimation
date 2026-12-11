@@ -28,10 +28,11 @@ Java_org_waterlevel_MainActivity_processAudio(JNIEnv* env, jclass, jlong handle,
     auto& session = *reinterpret_cast<Session*>(handle);
     jshort* samples = env->GetShortArrayElements(audio, nullptr);
     if (!samples) return;
+    // Java reads in blocks, and the estimator keeps its frame buffer between blocks.
     std::optional<Estimate> latest;
     for (int i = 0; i < length; ++i) {
         if (auto estimate = session.estimator.push(samples[i])) {
-            // Check every emitted estimate, even when the UI is throttled.
+            // Remember the first valid 90% crossing even if another estimate follows in this block.
             if (estimate->reachesCompletion())
                 session.complete = true;
             latest = estimate;
@@ -40,6 +41,7 @@ Java_org_waterlevel_MainActivity_processAudio(JNIEnv* env, jclass, jlong handle,
     env->ReleaseShortArrayElements(audio, samples, JNI_ABORT);
 
     if (latest && result && env->GetArrayLength(result) >= 11) {
+        // Send NaN for an estimate that's still missing so Java can keep listening.
         const double missing = std::numeric_limits<double>::quiet_NaN();
         const jdouble values[] = {
             double(latest->status), latest->time, latest->percent.value_or(missing),

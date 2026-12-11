@@ -11,17 +11,21 @@ constexpr std::array<double, 3> harmonicWeights{1, 0.8, 0.65};
 constexpr double epsilon = 1e-9;
 }
 
+// A 97-degree inside angle gives a wall tilt of 7 degrees, so k = tan(7 degrees).
 VCupTracker::VCupTracker(double radius, double angle)
     : radius_(radius), taper_(std::tan((angle - 90) * std::acos(-1.0) / 180)),
       fullCube_(radius * radius * radius) {}
 
 double VCupTracker::transformed(double hz) const {
     if (!(hz > 0) || !(taper_ > 0) || !(radius_ > 0)) return -1;
+    // Pitch gives the air gap L. Going down by L from the rim reduces the radius by k * L.
     const double waterRadius = radius_ - taper_ * (c / (4 * hz) - beta * radius_);
+    // Volume is proportional to r^3 - r_b^3, so r^3 should rise in a line during a steady pour.
     return waterRadius > 0 ? waterRadius * waterRadius * waterRadius : -1;
 }
 
 double VCupTracker::frequency(const VCupFit& m, double elapsed) const {
+    // A + B * elapsed predicts r^3. Work backward to the pitch we expect to hear.
     const double cube = m.intercept + m.slope * elapsed;
     if (cube <= 0) return 0;
     const double effectiveAir = (radius_ - std::cbrt(cube)) / taper_ + beta * radius_;
@@ -47,6 +51,7 @@ Match VCupTracker::match(const VCupFit& m, const PitchFrame& frame, double onset
 
 std::optional<VCupFit> VCupTracker::fit(const std::deque<PitchFrame>& frames, double onset) const {
     if (frames.size() < 20 || frames.back().time - frames.front().time < 1.2) return {};
+    // A estimates the bottom radius cubed. Use it to check the cup height and fill rate.
     const auto plausible = [&](const VCupFit& m) {
         const double bottom = std::cbrt(m.intercept);
         const double height = (radius_ - bottom) / taper_;
@@ -142,7 +147,7 @@ std::optional<VCupFit> VCupTracker::fit(const std::deque<PitchFrame>& frames, do
 }
 
 void VCupTracker::update(const std::deque<PitchFrame>& frames, double onset, double now) {
-    // Validate a model with genuinely new frames before refitting it.
+    // Check the old fit against audio that arrived since the last update before fitting again.
     if (model_) {
         int received = 0, supported = 0;
         for (const PitchFrame& f : frames) if (f.time > lastUpdate_ + epsilon) {
@@ -177,6 +182,8 @@ Match VCupTracker::observe(const PitchFrame& f, double onset) const {
 }
 
 double VCupTracker::rate() const {
+    // B is the slope of r^3. R^3 - A is the full change in r^3 from bottom to rim.
+    // Dividing the two gives the fraction of capacity gained per second.
     return model_ && fullCube_ > model_->intercept ?
         100 * model_->slope / (fullCube_ - model_->intercept) : 0;
 }
@@ -187,6 +194,8 @@ double VCupTracker::bottomRatio() const {
 
 double VCupTracker::heightFraction(double percent) const {
     if (!model_) return std::clamp(percent / 100, 0.0, 1.0);
+    // Turn volume percent back into height for the drawing. Equal amounts of
+    // water cover more height near the narrow bottom.
     const double bottom = std::cbrt(model_->intercept);
     const double water = std::cbrt(model_->intercept +
         (fullCube_ - model_->intercept) * std::clamp(percent / 100, 0.0, 1.0));

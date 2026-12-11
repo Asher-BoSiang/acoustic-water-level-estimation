@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-// Separate path: the cylindrical analyze/updateRate implementation is untouched.
+// We reuse the same peak detector for both cups. The tapered cup fits r^3 over time.
 Estimate Estimator::analyzeVCup(double time, const PitchFrame& peaks, bool active) {
     Estimate row;
     row.time = time;
@@ -41,6 +41,7 @@ Estimate Estimator::analyzeVCup(double time, const PitchFrame& peaks, bool activ
     while (!rates_.empty() && time - rates_.front().time > 8) rates_.pop_front();
     const Match observation = active ? vTracker_.observe(peaks, onset_) : Match{};
     const double candidate = vTracker_.rate();
+    // Add the rate only after recent audio backs up the fit. Both cup types use this rate pool.
     if (fitted && flatness_ < .6 && vTracker_.ready() && observation.score > 0 && candidate > 0) {
         const auto& fit = *vTracker_.model();
         rates_.push_back({time, candidate, fit.coverage * std::max(0.0, fit.rSquared) * observation.score});
@@ -49,6 +50,7 @@ Estimate Estimator::analyzeVCup(double time, const PitchFrame& peaks, bool activ
     row.status = vTracker_.model() ? Status::Uncertain : Status::Calibrating;
     if (rate_ <= 0) return row;
     row.rate = rate_;
+    // rate_ is our adopted rate in percentage points per second. Count from when the pour began.
     const double percent = rate_ * (time - onset_);
     if (time - lastSupport_ > 3 || !std::isfinite(percent) || percent < 0 || percent > 100) {
         row.status = Status::Uncertain;

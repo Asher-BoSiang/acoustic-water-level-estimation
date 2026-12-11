@@ -45,6 +45,7 @@ std::vector<int> sampleIndices(const std::vector<int>& indices) {
 
 std::vector<double> inversePitches(const PitchFrame& frame) {
     std::vector<double> result;
+    // The strongest peak can be a harmonic. Try the fundamental each peak could come from.
     for (const Peak& peak : frame.peaks) {
         for (double harmonic : harmonics) {
             const double pitch = peak.hz / harmonic;
