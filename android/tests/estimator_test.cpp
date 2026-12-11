@@ -55,6 +55,8 @@ int main() {
         check(row.status == (row.time <= 0.3 ? Status::Background : Status::Waiting),
               "The background tone should be removed");
         check(!row.percent && !row.pitch, "Background must not produce a fill or frequency");
+        check(!row.previewConfirmed && !row.paused && !row.reachesCompletion(),
+              "Silence must neither start the preview nor end an unstarted pour");
     }
 
     auto audio = signal(true);
@@ -76,6 +78,32 @@ int main() {
         }
     }
     check(tracked && predicted && expired, "Expected tracking, a short prediction, and expiry");
+    check(rows.back().paused, "An interrupted pour should become paused");
+
+    PourFeedback feedback;
+    const auto observe = [&](double time, double hz, bool active) {
+        feedback.observe(PitchFrame{time, {{hz, 1.0}}}, active);
+        feedback.finishFrame(time, false);
+    };
+    for (int i = 0; i <= 50; ++i) observe(i * .01, 500, true);
+    check(!feedback.previewConfirmed(), "A steady tone is not an upward ridge");
+    for (int i = 0; i <= 24; ++i) observe(1 + i * .01, 600 + i, true);
+    check(!feedback.previewConfirmed(), "Preview requires roughly a quarter second of coherent rise");
+    observe(1.26, 626, true);
+    check(feedback.previewConfirmed() && feedback.pouring(), "A rising ridge should start the preview");
+    Estimate threshold;
+    threshold.percent = 90;
+    threshold.pouring = feedback.pouring();
+    check(threshold.reachesCompletion(), "An active pour should complete immediately at 90 percent");
+    observe(1.30, 626, false);
+    threshold.pouring = feedback.pouring();
+    check(!feedback.paused() && !threshold.reachesCompletion(),
+          "Even before pause, a silent prediction cannot complete");
+    observe(2.27, 626, false);
+    check(feedback.paused(), "One second without pouring should pause");
+    feedback.observe(PitchFrame{2.4, {{650, 1.0}}}, true);
+    feedback.finishFrame(2.4, true);
+    check(feedback.paused() && !feedback.pouring(), "Paused trials require a restart");
 
     const auto tone = signal(true, false);
     const size_t testEnd = 4 * sampleRate;

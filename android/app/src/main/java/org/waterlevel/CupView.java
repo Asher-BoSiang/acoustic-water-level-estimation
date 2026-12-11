@@ -10,7 +10,6 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
-import java.util.Locale;
 
 public final class CupView extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -18,66 +17,117 @@ public final class CupView extends View {
     private final Path surface = new Path();
     private final Path water = new Path();
     private final boolean tapered, preview;
+    private final boolean motionAllowed;
     // Display geometry stays fixed; the estimator's radius ratio only affects its model.
     private static final float DISPLAY_BOTTOM_RATIO = .63f;
-    private float level;
+    private static final long HANDOFF_MS = 420;
+    private float density, left, bottom, width, height;
+    private float level, startLevel, targetLevel;
+    private long tweenStart, tweenEnd, handoffEnd;
     private String fillLabel;
-    private boolean waterMoving;
-    private ValueAnimator animation;
+    private int displayPercent = -1;
+    private boolean provisional, waterMoving, effectFramePending;
+    private final Runnable effectFrame = () -> {
+        effectFramePending = false;
+        if (waterMoving) invalidate();
+    };
 
     public CupView(Context context, boolean tapered, boolean preview) {
         super(context);
         this.tapered = tapered;
         this.preview = preview;
+        motionAllowed = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
+        paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        paint.setTextAlign(Paint.Align.CENTER);
         if (preview) setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
-    public void setEstimate(double percent, double height) {
-        fillLabel = String.format(Locale.US, "%.0f%%", percent);
-        waterMoving = Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
-        if (animation != null) animation.cancel();
-        float target = (float)Math.max(0, Math.min(1, height));
-        if (waterMoving && level != target) {
-            animation = ValueAnimator.ofFloat(level, target);
-            animation.setDuration(160);
-            animation.addUpdateListener(a -> { level = (float)a.getAnimatedValue(); invalidate(); });
-            animation.start();
-        } else level = target;
-        setContentDescription(String.format(Locale.US, "Estimated fill %.0f percent", percent));
-        invalidate();
+    public void showPending() {
+        showProvisionalLevel(0);
     }
-    public void showSignalLost(boolean clearWater) {
-        pauseEffects();
-        if (clearWater) level = 0;
+    public void showProvisionalLevel(double volumeFraction) {
+        if (!provisional) setContentDescription("Waiting for a fill estimate");
+        provisional = true;
+        waterMoving = false;
         fillLabel = "—";
-        setContentDescription("Fill estimate unavailable");
-        invalidate();
+        double base = DISPLAY_BOTTOM_RATIO;
+        double baseCubed = base*base*base;
+        double visualHeight = tapered
+            ? (Math.cbrt(baseCubed+volumeFraction*(1-baseCubed))-base)/(1-base)
+            : volumeFraction;
+        moveTo(visualHeight, 110, false);
+    }
+    public void setEstimate(double percent, double estimatedHeight, boolean tracking) {
+        boolean firstEstimate = displayPercent < 0;
+        provisional = false;
+        waterMoving = tracking && motionAllowed;
+        int rounded = (int)Math.round(percent);
+        if (rounded != displayPercent) {
+            displayPercent = rounded;
+            fillLabel = rounded+"%";
+            setContentDescription("Estimated fill "+rounded+" percent");
+        }
+        moveTo(estimatedHeight, 115, firstEstimate);
+    }
+    public void holdEstimate() {
+        if (waterMoving) {
+            waterMoving = false;
+            invalidate();
+        }
+    }
+    String lastEstimateLabel() {
+        return displayPercent < 0 ? null : fillLabel;
     }
     public void pauseEffects() {
         waterMoving = false;
-        if (animation != null) animation.cancel();
+        targetLevel = level;
+        tweenStart = tweenEnd = handoffEnd = 0;
         invalidate();
     }
     public void reset() {
         pauseEffects();
-        level = 0;
+        level = targetLevel = 0;
         fillLabel = null;
+        displayPercent = -1;
+        provisional = false;
         setContentDescription("Empty cup. Waiting for an estimate.");
         invalidate();
     }
+    private void moveTo(double newHeight, long duration, boolean handoff) {
+        long now = SystemClock.uptimeMillis();
+        if (handoff) handoffEnd = now+HANDOFF_MS;
+        float next = (float)Math.max(0, Math.min(1, newHeight));
+        if (next != targetLevel) {
+            updateLevel(now);
+            targetLevel = next;
+            startLevel = level;
+            tweenStart = now;
+            tweenEnd = motionAllowed ? (handoffEnd>now ? handoffEnd : now+duration) : now;
+        }
+        invalidate();
+    }
+    private void updateLevel(long now) {
+        if (now >= tweenEnd) level = targetLevel;
+        else {
+            float fraction = (float)(now-tweenStart)/(tweenEnd-tweenStart);
+            level = startLevel + fraction*(targetLevel-startLevel);
+        }
+    }
     @Override protected void onDetachedFromWindow() {
-        if (animation != null) animation.cancel();
+        removeCallbacks(effectFrame);
+        effectFramePending = false;
         super.onDetachedFromWindow();
     }
-    @Override protected void onDraw(Canvas canvas) {
-        super.onDraw(canvas);
-        float density = getResources().getDisplayMetrics().density;
+    @Override protected void onSizeChanged(int viewWidth,int viewHeight,int oldWidth,int oldHeight) {
+        super.onSizeChanged(viewWidth,viewHeight,oldWidth,oldHeight);
+        density = getResources().getDisplayMetrics().density;
         float taper = tapered ? (float)Math.tan(Math.toRadians(7)) : 0;
         float aspect = tapered ? 2*taper/(1-DISPLAY_BOTTOM_RATIO) : .62f;
-        float height = getHeight()*.85f;
-        float width = Math.min(getWidth()*.76f, height*aspect);
+        width = Math.min(viewWidth*.76f, viewHeight*.85f*aspect);
         height = width/aspect;
-        float cx = getWidth()/2f, top = (getHeight()-height)/2, bottom = top+height;
-        float left = cx-width/2, right = cx+width/2;
+        float cx = viewWidth/2f, top = (viewHeight-height)/2;
+        bottom = top+height;
+        left = cx-width/2;
+        float right = cx+width/2;
         float halfBottom = width/2-height*taper;
         float bl = cx-halfBottom, br = cx+halfBottom;
         float round = Math.min(10*density, width*.06f);
@@ -92,32 +142,52 @@ public final class CupView extends View {
         shape.lineTo(left+taper*round, top+round);
         shape.quadTo(left, top, left+round, top);
         shape.close();
+    }
+    @Override protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+        long now = SystemClock.uptimeMillis();
+        updateLevel(now);
         paint.setColor(Theme.TEXT);
         paint.setStyle(Paint.Style.FILL);
         canvas.drawPath(shape, paint);
-        int saved = canvas.save();
-        canvas.clipPath(shape);
-        if (level > 0) drawWater(canvas, left, bottom, width, height, density);
-        if (!preview && fillLabel != null) {
-            paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-            paint.setTextAlign(Paint.Align.CENTER);
-            paint.setTextSize(Math.min(width*.24f, Math.max(height*.07f, height*level*.5f)));
-            boolean labelInWater = level >= .16f;
-            float cy = labelInWater ? bottom-height*level/2 : top + height*.42f;
-            paint.setColor(labelInWater ? Color.WHITE : Theme.SURFACE);
-            canvas.drawText(fillLabel, cx, cy-(paint.ascent()+paint.descent())/2, paint);
+        if (level > 0) {
+            int saved = canvas.save();
+            canvas.clipPath(shape);
+            drawWater(canvas, now);
+            canvas.restoreToCount(saved);
         }
-        canvas.restoreToCount(saved);
+        if (!preview && fillLabel != null) {
+            paint.setTextSize(Math.min(width*.24f, Math.max(height*.07f, height*level*.5f)));
+            boolean labelInWater = level >= .16f && !provisional;
+            float cy = labelInWater ? bottom-height*level/2 : bottom-height*.58f;
+            paint.setColor(labelInWater ? Color.WHITE : Theme.SURFACE);
+            canvas.drawText(fillLabel, left+width/2, cy-(paint.ascent()+paint.descent())/2, paint);
+        }
+        if (isShown()) {
+            if (now < tweenEnd) postInvalidateOnAnimation();
+            else if (waterMoving && level > 0 && !effectFramePending) {
+                effectFramePending = true;
+                postDelayed(effectFrame, 50);
+            }
+        }
     }
 
-    private void drawWater(Canvas canvas, float left, float bottom, float width, float height, float density) {
+    private void drawWater(Canvas canvas, long now) {
         float depth = height*level;
         float waterline = bottom-depth;
-        float seconds = waterMoving ? (SystemClock.uptimeMillis()%12000)/1000f : 0;
-        float amplitude = waterMoving ? Math.min(2*density, depth*.12f) : 0;
+        if (!waterMoving) {
+            paint.setColor(provisional ? Theme.PREVIEW_WATER : Theme.WATER);
+            canvas.drawRect(left, waterline, left+width, bottom, paint);
+            paint.setColor(Theme.RIPPLE);
+            paint.setStrokeWidth(1.5f*density);
+            canvas.drawLine(left, waterline, left+width, waterline, paint);
+            return;
+        }
+        float seconds = (now%12000)/1000f;
+        float amplitude = Math.min(2*density, depth*.12f);
         surface.rewind();
-        for (int i = 0; i <= 16; i++) {
-            float across = i/16f;
+        for (int i = 0; i <= 8; i++) {
+            float across = i/8f;
             float y = waterline + amplitude*(float)Math.sin((across*1.25f-seconds/3)*2*Math.PI);
             if (i == 0) surface.moveTo(left, y);
             else surface.lineTo(left+width*across, y);
@@ -132,19 +202,16 @@ public final class CupView extends View {
         paint.setStrokeWidth(1.5f*density);
         paint.setStyle(Paint.Style.STROKE);
         canvas.drawPath(surface, paint);
-        if (waterMoving && depth > 16*density) {
-            int saved = canvas.save();
-            canvas.clipPath(water);
+        if (depth > 20*density) {
             for (int i = 0; i < 3; i++) {
                 float travel = (seconds/4+i/3f)%1;
                 float x = left+width*(i == 1 ? .72f : .28f+i*.05f);
+                float y = bottom-depth*(.16f+.64f*travel);
                 paint.setAlpha((int)(120*Math.sin(travel*Math.PI)));
-                canvas.drawCircle(x, bottom-depth*(.12f+.8f*travel), density*(1.5f+i*.45f), paint);
+                canvas.drawCircle(x, y, density*(1.5f+i*.45f), paint);
             }
-            canvas.restoreToCount(saved);
         }
         paint.setStyle(Paint.Style.FILL);
         paint.setAlpha(255);
-        if (waterMoving && isShown()) postInvalidateDelayed(33);
     }
 }

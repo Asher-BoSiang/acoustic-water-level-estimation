@@ -52,6 +52,9 @@ public final class CupUiInstrumentation extends Instrumentation {
     private Object field(String name)throws Exception{
         Field f=MainActivity.class.getDeclaredField(name);f.setAccessible(true);return f.get(activity);
     }
+    private Object cupField(String name)throws Exception{
+        Field f=CupView.class.getDeclaredField(name);f.setAccessible(true);return f.get(field("cup"));
+    }
     private void call(String name,Class<?>[] types,Object... args)throws Exception{
         Method m=MainActivity.class.getDeclaredMethod(name,types);m.setAccessible(true);
         runOnMainSync(()->{try{m.invoke(activity,args);}catch(Exception e){throw new RuntimeException(e);}});waitForIdleSync();
@@ -60,7 +63,12 @@ public final class CupUiInstrumentation extends Instrumentation {
         fixture(3,8.5,percent,event,height,bottom);
     }
     private void fixture(int status,double seconds,double percent,boolean event,double height,double bottom)throws Exception{
-        call("showResult",new Class<?>[]{double[].class},(Object)new double[]{status,seconds,percent,8.4,1100,event?1:0,height,bottom});
+        fixture(status,seconds,percent,event,height,bottom,status>=2&&status<=5,status>=2,false);
+    }
+    private void fixture(int status,double seconds,double percent,boolean event,double height,double bottom,
+                         boolean pouring,boolean confirmed,boolean paused)throws Exception{
+        call("showResult",new Class<?>[]{double[].class},(Object)new double[]{
+            status,seconds,percent,8.4,1100,event?1:0,height,bottom,pouring?1:0,confirmed?1:0,paused?1:0});
     }
     private void rotate(int requested,int expected){
         runOnMainSync(()->activity.setRequestedOrientation(requested));
@@ -128,25 +136,53 @@ public final class CupUiInstrumentation extends Instrumentation {
                 throw new AssertionError("Landscape must preserve the active trial and use a side-by-side layout");
             // Stop live fixture updates without leaving the measurement screen.
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
+            fixture(1,.6,Double.NaN,false,Double.NaN,.63);
+            if((Float)cupField("targetLevel")!=0 || !"—".equals(cupField("fillLabel")))
+                throw new AssertionError("Waiting for pouring should keep the cup empty with a dash");
+            fixture(2,.9,Double.NaN,false,Double.NaN,.63,false,false,false);
+            if((Float)cupField("targetLevel")!=0||find("Calibrating · Preview")!=null)
+                throw new AssertionError("Unconfirmed sound must not start preview");
+            fixture(2,1,Double.NaN,false,Double.NaN,.63);
+            fixture(2,3,Double.NaN,false,Double.NaN,.63);
+            float previewHeight=(Float)cupField("targetLevel");
+            if(previewHeight<=.17f || find("Calibrating · Preview")==null || !"—".equals(cupField("fillLabel")))
+                throw new AssertionError("Tapered calibration should preview a rising level without a percentage");
+            screenshot("06-calibrating-preview");
+            fixture(3,3.1,20,false,.27,.63);
+            if(!"20%".equals(cupField("fillLabel")) || Math.abs((Float)cupField("targetLevel")-.27f)>.001f)
+                throw new AssertionError("First estimate must retarget the visible water");
+            if((Boolean)cupField("motionAllowed") && (Long)cupField("handoffEnd")<=(Long)cupField("tweenStart"))
+                throw new AssertionError("The first estimate needs a smooth handoff");
             fixture(72,false,.8,.63);SystemClock.sleep(200);
             if(!((CupView)field("cup")).getContentDescription().toString().contains("72"))throw new AssertionError("Percentage missing");
             screenshot("02-tapered-landscape");
             fixture(5,9,74,false,.82,.63);
-            if(find("Listening again…")==null||find("Fill estimate unavailable")==null)
-                throw new AssertionError("A prediction during signal loss must hide the percentage");
-            screenshot("05-listening-landscape");
+            if(find("Predicted")==null||!"74%".equals(cupField("fillLabel")))
+                throw new AssertionError("A model prediction should keep displaying a percentage");
             fixture(6,10.3,Double.NaN,false,Double.NaN,.63);
-            if(find("Unable to estimate · Listening")==null)throw new AssertionError("Prolonged signal loss wasn't reported");
+            if(find("Listening again… · Last estimate")==null||!"74%".equals(cupField("fillLabel")))
+                throw new AssertionError("Signal loss should preserve the last percentage");
+            screenshot("05-listening-landscape");
             fixture(78,false,.85,.63);
             if(find("Tracking")==null||find("Estimated fill 78 percent")==null)
                 throw new AssertionError("Water level didn't resume after signal returned");
             rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,Configuration.ORIENTATION_PORTRAIT);
+            fixture(5,10,95,false,.98,.63,false,true,false);
+            if(!"78%".equals(cupField("fillLabel"))||!field("screen").toString().equals("MEASURING"))
+                throw new AssertionError("A silent prediction must freeze the last value without completing");
+            fixture(5,11,96,false,.98,.63,false,true,true);
+            View pausedTitle=find("Paused"), restart=find("↻");
+            View pauseMark=(View)field("feedbackMark");
+            if(pausedTitle==null||restart==null||pauseMark==null||find("Last estimate · 78%")==null||
+               pauseMark.getBottom()>pausedTitle.getTop()||pausedTitle.getBottom()>restart.getTop())
+                throw new AssertionError("Pause mark, title, refresh, and last estimate must be in order");
             tap("Restart");
-            if(find("Empty cup. Waiting for an estimate.")==null)throw new AssertionError("Restart kept old result");
+            if(!"—".equals(cupField("fillLabel")) || (Float)cupField("targetLevel")!=0 || (Boolean)field("paused"))
+                throw new AssertionError("Restart kept old result");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
-            // A single 90% row must trigger immediately, without a confirmation flag.
+            // The native gate latches completion on the first supported 90% row.
             long thresholdTime=SystemClock.uptimeMillis();
-            fixture(90,false,.94,.63);
+            fixture(90,true,.94,.63);
             if(!field("screen").toString().equals("SUCCESS"))throw new AssertionError("Missing success state");
             long homeDeadline=thresholdTime+4500;
             while(!field("screen").toString().equals("HOME")&&SystemClock.uptimeMillis()<homeDeadline){
@@ -163,9 +199,13 @@ public final class CupUiInstrumentation extends Instrumentation {
                 throw new AssertionError("Cylinder must also wait for Start");
             tap("Start");
             call("stopCapture",new Class<?>[]{String.class},"instrumented_fixture");
+            fixture(2,1,Double.NaN,false,Double.NaN,1);
+            fixture(2,3,Double.NaN,false,Double.NaN,1);
+            if(Math.abs((Float)cupField("targetLevel")-.17f)>.001f)
+                throw new AssertionError("Cylinder preview should rise at 8.5 percentage points per second");
             fixture(72,false,.72,1);SystemClock.sleep(200);screenshot("04-cylinder-72");
             fixture(Double.NaN,false,Double.NaN,1);
-            if(!((CupView)field("cup")).getContentDescription().toString().contains("unavailable"))throw new AssertionError("Missing uncertainty state");
+            if(!"72%".equals(cupField("fillLabel")))throw new AssertionError("Signal loss removed the cylinder percentage");
             tap("Home");
             if(!field("screen").toString().equals("HOME"))throw new AssertionError("Home navigation failed");
             tap("Select Tapered");tap("Start");
@@ -175,7 +215,7 @@ public final class CupUiInstrumentation extends Instrumentation {
             if(!field("screen").toString().equals("MEASURING"))throw new AssertionError("Old success callback interrupted new trial");
             tap("Home");
             checkLog();
-            result.putString("stream","PASS: manual Start, rotation during capture, mute persistence, signal loss and recovery, 90% completion, one-second hold, home return, and trial logs. Screenshots use simulated percentages.");
+            result.putString("stream","PASS: gated preview, smooth first estimate, silent prediction suppression, pause and refresh, rotation, mute preference, active 90% completion, home return, and trial logs.");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){result.putString("stream","FAIL: "+e.toString());finish(Activity.RESULT_CANCELED,result);}
     }

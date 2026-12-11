@@ -1,6 +1,7 @@
 #pragma once
 
 #include "pitch_tracking.h"
+#include "pour_feedback.h"
 #include "v_cup_model.h"
 
 #include <array>
@@ -18,6 +19,13 @@ struct Estimate {
     std::optional<double> rate;
     std::optional<double> waterHeightFraction;
     double bottomRadiusRatio = 1;
+    bool pouring = false;
+    bool previewConfirmed = false;
+    bool paused = false;
+
+    bool reachesCompletion() const {
+        return pouring && !paused && percent && *percent >= 90;
+    }
 };
 
 class Estimator {
@@ -49,6 +57,7 @@ private:
     int sampleRate_;
     bool vCup_;
     VCupTracker vTracker_;
+    PourFeedback pourFeedback_;
     int lowBin_;
     int highBin_;
     double smoothing_;

@@ -32,22 +32,25 @@ Java_org_waterlevel_MainActivity_processAudio(JNIEnv* env, jclass, jlong handle,
     for (int i = 0; i < length; ++i) {
         if (auto estimate = session.estimator.push(samples[i])) {
             // Check every emitted estimate, even when the UI is throttled.
-            if (estimate->percent && *estimate->percent >= 90)
+            if (estimate->reachesCompletion())
                 session.complete = true;
             latest = estimate;
         }
     }
     env->ReleaseShortArrayElements(audio, samples, JNI_ABORT);
 
-    if (latest && result && env->GetArrayLength(result) >= 8) {
+    if (latest && result && env->GetArrayLength(result) >= 11) {
         const double missing = std::numeric_limits<double>::quiet_NaN();
         const jdouble values[] = {
             double(latest->status), latest->time, latest->percent.value_or(missing),
             latest->rate.value_or(missing), latest->pitch.value_or(missing),
             session.complete ? 1.0 : 0.0,
             latest->waterHeightFraction.value_or(latest->percent.value_or(missing) / 100),
-            latest->bottomRadiusRatio
+            latest->bottomRadiusRatio,
+            latest->pouring ? 1.0 : 0.0,
+            latest->previewConfirmed ? 1.0 : 0.0,
+            latest->paused ? 1.0 : 0.0
         };
-        env->SetDoubleArrayRegion(result, 0, 8, values);
+        env->SetDoubleArrayRegion(result, 0, 11, values);
     }
 }

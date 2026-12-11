@@ -8,15 +8,21 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.RippleDrawable;
+import android.media.AudioAttributes;
 import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
-import android.media.ToneGenerator;
+import android.media.SoundPool;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.VibrationAttributes;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
@@ -24,12 +30,16 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.Switch;
 import android.widget.TextView;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
     private enum Screen { HOME, MEASURING, SUCCESS }
     private static final int MIC_PERMISSION=1, SAMPLE_RATE=48000, BLOCK_SIZE=512;
     private static final int TRACKING=3;
-    private static final double HOLD_LAST_LEVEL_SECONDS=1.25;
+    private static final int COMPLETION=5, POURING=8, PREVIEW_CONFIRMED=9, PAUSED=10, RESULT_SIZE=11;
+    private static final double PREVIEW_FRACTION_PER_SECOND=.085;
+    private static final double PREVIEW_MAX_FRACTION=.35;
+    private static final double PREVIEW_TIMEOUT_SECONDS=5;
     private static final String COMPLETION_SOUND="completion_sound";
     static final long SUCCESS_HOLD_MS=1000;
     private static final String[] STATUSES={"Learning background", "Waiting for sound", "Calibrating",
@@ -45,14 +55,17 @@ public final class MainActivity extends Activity {
     private Button action;
     private TextView status;
     private CupView cup;
-    private SuccessView success;
+    private FeedbackView feedbackMark;
     private Capture capture;
     private boolean recordingDesired, permissionPending;
     private int selectedCup=-1;
     private long generation, permissionGeneration;
     private Runnable returnHome;
-    private boolean receivedTracking;
-    private double signalLostAt=Double.NaN;
+    private boolean hasEstimate, paused;
+    private double previewStartedAt=Double.NaN;
+    private SoundPool sounds;
+    private int completionTone;
+    private boolean completionToneReady;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -60,11 +73,21 @@ public final class MainActivity extends Activity {
         getWindow().setNavigationBarColor(Theme.BACKGROUND);
         getWindow().getDecorView().setSystemUiVisibility(0);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        sounds=new SoundPool.Builder().setMaxStreams(1).setAudioAttributes(
+            new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+        sounds.setOnLoadCompleteListener((pool,sample,result)->{
+            if(pool==sounds&&sample==completionTone)completionToneReady=result==0;
+        });
+        completionTone=sounds.load(this,R.raw.fill_complete,1);
         showHome();
     }
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        if(screen==Screen.MEASURING)layoutMeasurement();
+        if(screen==Screen.MEASURING){
+            if(paused)layoutPauseMark();
+            else layoutMeasurement();
+        }
         if(screen==Screen.HOME)layoutCupCards();
     }
     private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
@@ -101,9 +124,9 @@ public final class MainActivity extends Activity {
             page.addView(home,new LinearLayout.LayoutParams(dp(56),dp(56)));
         }
     }
-    private void clearSuccess(){
+    private void clearFeedback(){
         if(returnHome!=null){main.removeCallbacks(returnHome);returnHome=null;}
-        if(success!=null){success.cancel();success=null;}
+        if(feedbackMark!=null){feedbackMark.cancel();feedbackMark=null;}
         if(body!=null)body.animate().cancel();
     }
     private void stopCapture(String reason){
@@ -114,7 +137,7 @@ public final class MainActivity extends Activity {
     }
     private void showHome(){
         ++generation;
-        clearSuccess();stopCapture("home");permissionPending=false;
+        clearFeedback();stopCapture("home");permissionPending=false;
         screen=Screen.HOME;selectedCup=-1;action=null;cup=null;controls=null;
         newPage("Choose your cup",false);
         cupCards=new LinearLayout(this);cupCards.setGravity(Gravity.CENTER);
@@ -156,6 +179,7 @@ public final class MainActivity extends Activity {
     }
     private void showMeasurement(){
         screen=Screen.MEASURING;
+        paused=false;
         newPage("",true);
         cup=new CupView(this,selectedCup==1,false);
         cup.reset();
@@ -201,10 +225,10 @@ public final class MainActivity extends Activity {
         else status.setText("Microphone access is needed to start.");
     }
     private void startTrial(){
-        stopCapture("restart");++generation;clearSuccess();
-        receivedTracking=false;signalLostAt=Double.NaN;
-        cup.reset();status.setText("Wait while we learn the background.");
-        action.setText("Restart");recordingDesired=true;
+        stopCapture("restart");++generation;clearFeedback();
+        hasEstimate=false;paused=false;previewStartedAt=Double.NaN;
+        cup.reset();cup.showPending();status.setText("Wait while we learn the background.");
+        action.setText("Restart");action.setContentDescription(null);recordingDesired=true;
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         launchCapture();
     }
@@ -213,21 +237,74 @@ public final class MainActivity extends Activity {
         capture=new Capture(selectedCup,generation);capture.start();
     }
     private void showResult(double[] row){
-        if(screen!=Screen.MEASURING)return;
-        if(row[5]==1 || (Double.isFinite(row[2]) && row[2]>=90)){showSuccess();return;}
+        if(screen!=Screen.MEASURING||paused)return;
+        if(row[COMPLETION]==1){showSuccess();return;}
+        if(row[PAUSED]==1){showPaused();return;}
         int state=(int)row[0];
-        if(state==TRACKING && Double.isFinite(row[2]) && Double.isFinite(row[6])){
-            receivedTracking=true;signalLostAt=Double.NaN;
-            cup.setEstimate(row[2],row[6]);
-        }else if(receivedTracking){
-            if(!Double.isFinite(signalLostAt))signalLostAt=row[1];
-            boolean expired=row[1]-signalLostAt>=HOLD_LAST_LEVEL_SECONDS;
-            cup.showSignalLost(expired);
-            setStatus(expired?"Unable to estimate · Listening":"Listening again…");
+        boolean pouring=row[POURING]==1;
+        if(pouring && Double.isFinite(row[2]) && Double.isFinite(row[6])){
+            hasEstimate=true;
+            cup.setEstimate(row[2],row[6],state==TRACKING);
+        }else if(hasEstimate){
+            cup.holdEstimate();
+            setStatus("Listening again… · Last estimate");
             return;
+        }else if(pouring&&row[PREVIEW_CONFIRMED]==1){
+            if(!Double.isFinite(previewStartedAt))previewStartedAt=row[1];
+            double elapsed=Math.max(0,row[1]-previewStartedAt);
+            if(elapsed<PREVIEW_TIMEOUT_SECONDS){
+                cup.showProvisionalLevel(Math.min(PREVIEW_MAX_FRACTION,elapsed*PREVIEW_FRACTION_PER_SECOND));
+                setStatus("Calibrating · Preview");
+            }else{
+                cup.showPending();
+                setStatus("Unable to estimate · Listening");
+            }
+            return;
+        }else if(Double.isFinite(previewStartedAt)){
+            cup.holdEstimate();
+            setStatus("Listening again…");
+            return;
+        }else{
+            cup.showPending();
         }
-        setStatus(state==0?"Learning background…":state==1?"Ready. You can start pouring.":
+        setStatus(state==0?"Learning background…":!pouring&&!hasEstimate?"Ready. You can start pouring.":
             state>=0&&state<STATUSES.length?STATUSES[state]:"Uncertain");
+    }
+    private void showPaused(){
+        paused=true;
+        stopCapture("pour_paused");
+        String lastEstimate=cup.lastEstimateLabel();
+        newPage("",true);
+        feedbackMark=new FeedbackView(this,FeedbackView.Mark.PAUSE);
+        body.addView(feedbackMark);
+        layoutPauseMark();
+        TextView heading=text("Paused",28,true);
+        heading.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        body.addView(heading,new LinearLayout.LayoutParams(-1,-2));
+        action=pill("↻");
+        action.setTextSize(26);
+        action.setContentDescription("Restart");
+        LinearLayout.LayoutParams buttonSize=new LinearLayout.LayoutParams(dp(94),dp(50));
+        buttonSize.topMargin=dp(12);
+        body.addView(action,buttonSize);
+        action.setOnClickListener(v->{
+            showMeasurement();
+            requestStart();
+        });
+        if(lastEstimate!=null){
+            TextView estimate=text("Last estimate · "+lastEstimate,15,false);
+            estimate.setTextColor(Theme.MUTED);
+            LinearLayout.LayoutParams estimateSize=new LinearLayout.LayoutParams(-1,-2);
+            estimateSize.topMargin=dp(12);
+            body.addView(estimate,estimateSize);
+        }
+        feedbackMark.play(null);
+        vibrate(false);
+    }
+    private void layoutPauseMark(){
+        int heightDp=getResources().getConfiguration().screenHeightDp;
+        int size=dp(Math.max(70,Math.min(176,heightDp-245)));
+        feedbackMark.setLayoutParams(new LinearLayout.LayoutParams(size,size));
     }
     private void setStatus(String message){
         if(!message.contentEquals(status.getText()))status.setText(message);
@@ -236,24 +313,37 @@ public final class MainActivity extends Activity {
         return getPreferences(MODE_PRIVATE).getBoolean(COMPLETION_SOUND,true);
     }
     private void playCompletionSound(){
-        if(!completionSoundEnabled())return;
-        try{
-            ToneGenerator tone=new ToneGenerator(AudioManager.STREAM_MUSIC,45);
-            tone.startTone(ToneGenerator.TONE_PROP_ACK,160);
-            main.postDelayed(tone::release,240);
-        }catch(RuntimeException ignored){
-            // The visual check remains available if audio output cannot be opened.
-        }
+        if(sounds!=null&&completionToneReady&&completionSoundEnabled())
+            sounds.play(completionTone,1,1,1,0,1);
+    }
+    private void vibrate(boolean completed){
+        Vibrator vibrator;
+        if(Build.VERSION.SDK_INT>=31){
+            VibratorManager manager=getSystemService(VibratorManager.class);
+            vibrator=manager==null?null:manager.getDefaultVibrator();
+        }else vibrator=getSystemService(Vibrator.class);
+        if(vibrator==null||!vibrator.hasVibrator())return;
+        if(Build.VERSION.SDK_INT>=33){
+            VibrationEffect effect=VibrationEffect.createPredefined(
+                completed?VibrationEffect.EFFECT_DOUBLE_CLICK:VibrationEffect.EFFECT_CLICK);
+            vibrator.vibrate(effect,VibrationAttributes.createForUsage(VibrationAttributes.USAGE_MEDIA));
+        }else if(Build.VERSION.SDK_INT>=26){
+            VibrationEffect effect=VibrationEffect.createOneShot(
+                completed?210:110,VibrationEffect.DEFAULT_AMPLITUDE);
+            AudioAttributes usage=new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build();
+            vibrator.vibrate(effect,usage);
+        }else vibrator.vibrate(completed?210:110);
     }
     private void showSuccess(){
         if(screen!=Screen.MEASURING)return;
         stopCapture("threshold_90");screen=Screen.SUCCESS;
+        vibrate(true);
         action.setVisibility(View.INVISIBLE);long token=generation;
         body.animate().alpha(0).setDuration(160).withEndAction(()->{
             if(screen!=Screen.SUCCESS||generation!=token)return;
-            newPage("",true);success=new SuccessView(this);
-            body.addView(success,new LinearLayout.LayoutParams(-1,-1));
-            success.play(()->{
+            newPage("",true);feedbackMark=new FeedbackView(this,FeedbackView.Mark.COMPLETE);
+            body.addView(feedbackMark,new LinearLayout.LayoutParams(-1,-1));
+            feedbackMark.play(()->{
                 if(screen!=Screen.SUCCESS||generation!=token)return;
                 // The one-second hold starts AFTER the ring/check animation ends.
                 returnHome=()->{if(screen==Screen.SUCCESS&&generation==token)showHome();};
@@ -264,6 +354,10 @@ public final class MainActivity extends Activity {
     @Override protected void onStop(){
         if(screen!=Screen.HOME)showHome();
         super.onStop();
+    }
+    @Override protected void onDestroy(){
+        if(sounds!=null){sounds.release();sounds=null;}
+        super.onDestroy();
     }
     @Override public void onBackPressed(){
         if(screen!=Screen.HOME)showHome();else super.onBackPressed();
@@ -286,7 +380,9 @@ public final class MainActivity extends Activity {
                 handle=createEstimator(mic.getSampleRate(),cupType);mic.startRecording();
                 if(mic.getRecordingState()!=AudioRecord.RECORDSTATE_RECORDING)throw new IllegalStateException();
                 log=new TrialLog(MainActivity.this,cupType,mic.getSampleRate());
-                short[] audio=new short[BLOCK_SIZE];double[] row=new double[8];long nextDisplay=0;
+                short[] audio=new short[BLOCK_SIZE];double[] row=new double[RESULT_SIZE];long nextDisplay=0;
+                AtomicBoolean displayPending=new AtomicBoolean();
+                boolean terminalUpdateQueued=false;
                 while(!cancelled){
                     int count=mic.read(audio,0,audio.length,AudioRecord.READ_BLOCKING);
                     if(cancelled)break;
@@ -299,25 +395,32 @@ public final class MainActivity extends Activity {
                     if(row[1]<0)continue;
                     log.estimate(row,processingMs);
                     long now=SystemClock.elapsedRealtime();
-                    if(now>=nextDisplay||row[5]==1){
-                        nextDisplay=now+100;double[] snapshot=row.clone();
-                        runOnUiThread(()->{
-                            if(!cancelled&&capture==this&&generation==token&&screen==Screen.MEASURING)showResult(snapshot);
-                        });
-                    }
+                    boolean terminal=row[COMPLETION]==1||row[PAUSED]==1;
+                    if(terminalUpdateQueued||(!terminal&&(now<nextDisplay||!displayPending.compareAndSet(false,true))))continue;
+                    terminalUpdateQueued=terminal;
+                    nextDisplay=now+100;
+                    double[] snapshot=row.clone();
+                    runOnUiThread(()->{
+                        if(!terminal)displayPending.set(false);
+                        if(!cancelled&&capture==this&&generation==token&&screen==Screen.MEASURING)showResult(snapshot);
+                    });
                 }
             }catch(SecurityException e){error="Microphone permission denied";}
             catch(IllegalArgumentException|IllegalStateException e){error="Microphone unavailable";}
             catch(Exception e){error="Could not save trial recording";}
             finally{
-                if(mic!=null)mic.release();
+                if(mic!=null){
+                    mic.release();
+                    runOnUiThread(()->{
+                        if(capture==this&&generation==token&&screen==Screen.SUCCESS)playCompletionSound();
+                    });
+                }
                 if(handle!=0)deleteEstimator(handle);
                 if(log!=null)try{log.endReason=error==null?endReason:error;log.close();}catch(Exception e){error="Could not finish trial log";}
                 String failure=error;
                 runOnUiThread(()->{
                     if(capture!=this)return;capture=null;
                     if(isFinishing()||isDestroyed())return;
-                    if(generation==token&&screen==Screen.SUCCESS)playCompletionSound();
                     if(!cancelled&&generation==token&&screen==Screen.MEASURING){
                         recordingDesired=false;cup.pauseEffects();
                         action.setText("Start");status.setText(failure==null?"Stopped":failure);

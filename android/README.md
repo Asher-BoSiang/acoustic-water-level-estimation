@@ -8,9 +8,9 @@ Enable USB debugging on the Lenovo Tab P12, connect it, and accept the debugging
 2. Wait for **Ready. You can start pouring.** The first 0.3 seconds must contain background only. Start with an empty cup and steady flow.
 3. The navy UI uses a white cup and blue water with subtle waves and bubbles while tracking. In landscape, the cup and controls sit side by side. Rotating the device keeps the current trial. Tapered cups keep a 97-degree base-to-wall angle.
 4. During capture the button says **Restart**. It closes/saves the old trial and starts a new empty-start trial. There is no Stop button. The icon at the bottom center is **Home**; it ends/saves the current trial and returns to cup selection.
-5. The first available estimate at or above 90% immediately triggers a green ring/check animation. This includes a Predicted estimate. Stop pouring as soon as the success animation starts. The app can play a short tone after releasing the microphone. Turn off **Completion sound** on the cup selection page to mute it. The check stays for **one additional second** after the animation finishes, then the app returns home.
+5. The first estimate at or above 90% with current pouring evidence immediately triggers a green ring/check animation and a vibration on devices with a vibrator. Stop pouring when the success animation starts. The app plays a short tone after releasing the microphone. Turn off **Completion sound** on the cup selection page to mute it. The check stays for **one additional second** after the animation finishes, then the app returns home.
 
-Use an empty container at the start. After tracking begins, a loss of signal support shows **Listening again…** and hides the number. The last water level stays for 1.25 seconds, then clears if tracking has not recovered. The app continues listening and resumes the display when the signal returns. The estimator still logs its predictions for analysis.
+Once a coherent spectral ridge rises for about 0.25 seconds, **Calibrating · Preview** shows a pale water level rising at 8.5 percentage points per second, capped at 35%. The cup shows a dash before the first acoustic estimate. If five seconds of calibration pass without an estimate, the preview clears while the app keeps listening. The first estimate shows the percentage and moves the water to the model's height over about 0.4 seconds. The preview affects the display only. When pouring evidence drops out, the display holds its latest value. After a second without pouring evidence, the app ends capture and displays an animated pause symbol with **Paused**, **↻**, and the last available percentage below it. Press **↻** to begin a new trial with an empty cup. Pause and completion use animation haptics where the device and its settings support them.
 
 The app uses mono PCM at 48 kHz. The C++ code runs the FFT, spectral background subtraction, pitch tracking, and rate smoothing on samples received so far. Each trial now saves audio and results locally for accuracy testing; the app has no network permission and does not upload them.
 
@@ -40,7 +40,7 @@ Weighted line fits are made in transformed `z` space, using candidate peaks and 
 
 The acoustic air-column relation is an approximation for tapered cups. Synthetic tests verify the implementation under that approximation; they do not establish real-cup accuracy. Compare measured 20/40/60/80% video markers against estimates before making an accuracy claim. V-cup mode is labeled experimental in the app. Both modes currently use a 5 cm opening-radius prior.
 
-The adaptive-during-pouring noise method and sound/vibration alerts are not added. The original Python prototype and both native estimation algorithms are unchanged by this UI/logging revision.
+The acoustic estimators still use the existing background suppression and fill models. The preview and alert separately check current pouring evidence.
 
 ## Accuracy testing on the tablet
 

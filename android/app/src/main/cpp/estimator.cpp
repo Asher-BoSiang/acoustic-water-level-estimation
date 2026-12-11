@@ -45,6 +45,10 @@ std::optional<Estimate> Estimator::push(int16_t sample) {
     ++samples_;
     if (filled_ < frameSize) return {};
     Estimate row = analyze(double(samples_) / sampleRate_);
+    pourFeedback_.finishFrame(row.time, row.status == Status::Tracking);
+    row.pouring = pourFeedback_.pouring();
+    row.previewConfirmed = pourFeedback_.previewConfirmed();
+    row.paused = pourFeedback_.paused();
     // Keep the overlap for the next frame.
     std::move(frame_.begin() + hopSize, frame_.end(), frame_.begin());
     filled_ -= hopSize;
@@ -170,6 +174,7 @@ Estimate Estimator::analyze(double time) {
 
     PitchFrame peaks = findPeaks(magnitude, time - double(frameSize / 2) / sampleRate_);
     const bool active = excessDb_ >= -60 && !peaks.peaks.empty();
+    pourFeedback_.observe(peaks, active);
     if (vCup_) return analyzeVCup(time, peaks, active);
     if (active) row.pitch = peaks.peaks.front().hz;
     if (!model_) {

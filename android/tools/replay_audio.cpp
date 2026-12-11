@@ -22,7 +22,7 @@ int replay(int argc,const std::vector<std::filesystem::path>& argv) {
         int16_t sample=static_cast<int16_t>(uint16_t(bytes[0])|(uint16_t(bytes[1])<<8));
         auto row=estimator.push(sample);
         if(!row)continue;
-        bool event=!complete&&row->percent&&*row->percent>=90;
+        bool event=!complete&&row->reachesCompletion();
         complete=complete||event;
         csv<<row->time<<','<<states[static_cast<int>(row->status)]<<',';
         if(row->percent)csv<<*row->percent;
