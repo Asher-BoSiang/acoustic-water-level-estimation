@@ -275,6 +275,11 @@ public final class MainActivity extends Activity {
         stopCapture("pour_paused");
         String lastEstimate=cup.lastEstimateLabel();
         newPage("",true);
+        if(lastEstimate!=null){
+            TextView estimate=text(lastEstimate,44,true);
+            estimate.setContentDescription("Last estimate: "+lastEstimate);
+            body.addView(estimate,new LinearLayout.LayoutParams(-1,-2));
+        }
         feedbackMark=new FeedbackView(this,FeedbackView.Mark.PAUSE);
         body.addView(feedbackMark);
         layoutPauseMark();
@@ -291,19 +296,12 @@ public final class MainActivity extends Activity {
             showMeasurement();
             requestStart();
         });
-        if(lastEstimate!=null){
-            TextView estimate=text("Last estimate · "+lastEstimate,15,false);
-            estimate.setTextColor(Theme.MUTED);
-            LinearLayout.LayoutParams estimateSize=new LinearLayout.LayoutParams(-1,-2);
-            estimateSize.topMargin=dp(12);
-            body.addView(estimate,estimateSize);
-        }
         feedbackMark.play(null);
         vibrate(false);
     }
     private void layoutPauseMark(){
         int heightDp=getResources().getConfiguration().screenHeightDp;
-        int size=dp(Math.max(70,Math.min(176,heightDp-245)));
+        int size=dp(Math.max(70,Math.min(176,heightDp-(hasEstimate?270:245))));
         feedbackMark.setLayoutParams(new LinearLayout.LayoutParams(size,size));
     }
     private void setStatus(String message){

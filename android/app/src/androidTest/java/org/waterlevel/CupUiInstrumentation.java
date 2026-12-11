@@ -171,11 +171,13 @@ public final class CupUiInstrumentation extends Instrumentation {
             if(!"78%".equals(cupField("fillLabel"))||!field("screen").toString().equals("MEASURING"))
                 throw new AssertionError("A silent prediction must freeze the last value without completing");
             fixture(5,11,96,false,.98,.63,false,true,true);
-            View pausedTitle=find("Paused"), restart=find("↻");
+            TextView pausedTitle=(TextView)find("Paused"), pausedPercent=(TextView)find("78%");
+            View restart=find("↻");
             View pauseMark=(View)field("feedbackMark");
-            if(pausedTitle==null||restart==null||pauseMark==null||find("Last estimate · 78%")==null||
+            if(pausedTitle==null||restart==null||pauseMark==null||pausedPercent==null||
+               pausedPercent.getTextSize()<=pausedTitle.getTextSize()||pausedPercent.getBottom()>pauseMark.getTop()||
                pauseMark.getBottom()>pausedTitle.getTop()||pausedTitle.getBottom()>restart.getTop())
-                throw new AssertionError("Pause mark, title, refresh, and last estimate must be in order");
+                throw new AssertionError("A larger percentage must appear above the pause mark, title, and refresh");
             tap("Restart");
             if(!"—".equals(cupField("fillLabel")) || (Float)cupField("targetLevel")!=0 || (Boolean)field("paused"))
                 throw new AssertionError("Restart kept old result");
